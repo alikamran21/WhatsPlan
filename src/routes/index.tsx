@@ -1,18 +1,16 @@
 import { createFileRoute } from "@tanstack/react-router";
-import WhatsPlanApp from "../components/WhatsPlanApp";
+import App from "../app/App";
 
 export const Route = createFileRoute("/")({
   head: () => ({
     meta: [
-      { title: "WhatsPlan Business" },
-      { name: "description", content: "WhatsPlan Business — chat, calls, kanban, and productivity in one place." },
-      { property: "og:title", content: "WhatsPlan Business" },
-      { property: "og:description", content: "WhatsPlan Business — chat, calls, kanban, and productivity in one place." },
+      { title: "WhatsPlan" },
+      {
+        name: "description",
+        content:
+          "WhatsPlan turns the WhatsApp chats you choose into one planner of meetings, tasks and announcements.",
+      },
     ],
   }),
-  component: Index,
+  component: App,
 });
-
-function Index() {
-  return <WhatsPlanApp />;
-}

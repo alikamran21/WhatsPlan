@@ -1,4 +1,6 @@
 node_modules
 data
+.keys
 .env
 *.log
+test

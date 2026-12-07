@@ -1,0 +1,27 @@
+# Override for hosts WITHOUT their own nginx: the `proxy` container becomes
+# the TLS edge on ports 80/443 (NFR-04).
+#
+#   WP_DOMAIN=whatsplan.social docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d --build
+#
+# Needs a Let's Encrypt certificate in /etc/letsencrypt/live/$WP_DOMAIN/
+# (e.g. `certbot certonly --standalone -d whatsplan.social` before the first
+# start). Also set CORS_ORIGIN and PUBLIC_APP_URL to https://$WP_DOMAIN in
+# server/.env.
+services:
+  proxy:
+    ports: !override
+      - "80:80"
+      - "443:443"
+    environment:
+      WP_DOMAIN: ${WP_DOMAIN:?set WP_DOMAIN, e.g. whatsplan.social}
+    volumes: !override
+      # The nginx image renders /etc/nginx/templates/*.template into conf.d at start-up.
+      - ./deploy/nginx/proxy-tls.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - /etc/letsencrypt:/etc/letsencrypt:ro
+      - /var/www/certbot:/var/www/certbot:ro
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/health"]
+
+  api:
+    # The legacy loopback port is not needed when the proxy is the edge.
+    ports: !reset []

@@ -2,71 +2,115 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=360, initial-scale=1" />
   <title>WhatsPlan</title>
   <link rel="stylesheet" href="popup.css" />
 </head>
 <body>
-  <!-- Top bar -->
-  <header class="topbar">
-    <div class="brand">
-      <img class="logo" src="icons/logo.png" alt="WhatsPlan" />
-      <span class="title">WhatsPlan</span>
-    </div>
-    <div class="actions">
-      <span id="status-dot" class="dot offline" title="Backend status"></span>
-      <button id="refresh-btn" class="icon-btn" title="Refresh">⟳</button>
-      <button id="settings-btn" class="icon-btn" title="Settings">⚙</button>
-    </div>
+  <!-- Header: logo, link status (when signed in), refresh, sign out -->
+  <header class="popup-h">
+    <svg class="logo" viewBox="0 0 100 100" shape-rendering="crispEdges" aria-hidden="true">
+      <rect x="2" y="2" width="96" height="96" rx="26" fill="#1f1f1f"/>
+      <rect x="21" y="27" width="26" height="22" fill="#f2f2f2"/>
+      <rect x="53" y="27" width="26" height="22" fill="#f2f2f2"/>
+      <rect x="21" y="51" width="26" height="22" fill="#f2f2f2"/>
+      <rect x="53" y="51" width="26" height="22" fill="#f2f2f2"/>
+      <g fill="#007a3d">
+        <rect x="27" y="38" width="4" height="4"/><rect x="31" y="42" width="4" height="4"/>
+        <rect x="35" y="38" width="4" height="4"/><rect x="39" y="34" width="4" height="4"/>
+        <rect x="59" y="62" width="4" height="4"/><rect x="63" y="66" width="4" height="4"/>
+        <rect x="67" y="62" width="4" height="4"/><rect x="71" y="58" width="4" height="4"/>
+      </g>
+      <g fill="#0a0a0a">
+        <rect x="57" y="34" width="18" height="4" opacity=".45"/><rect x="57" y="40" width="12" height="4" opacity=".3"/>
+        <rect x="25" y="58" width="18" height="4" opacity=".45"/><rect x="25" y="64" width="12" height="4" opacity=".3"/>
+      </g>
+    </svg>
+    <span class="wordmark">WhatsPlan</span>
+    <span id="link-status" class="label link-status" hidden></span>
+    <button id="refresh-btn" class="iconbtn iconbtn-sm" type="button" aria-label="Refresh planner" hidden>
+      <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4v5h-5"/></svg>
+    </button>
+    <button id="signout-btn" class="iconbtn iconbtn-sm" type="button" aria-label="Sign out of the extension" hidden>
+      <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 4h4a1.5 1.5 0 0 1 1.5 1.5v13a1.5 1.5 0 0 1-1.5 1.5h-4M10 8l-4 4 4 4M6 12h10"/></svg>
+    </button>
   </header>
 
-  <!-- Settings panel (hidden until opened or when no URL set) -->
-  <section id="settings" class="settings hidden">
-    <label>
-      Backend URL (the API)
-      <input id="api-url" type="text" placeholder="https://whatsplan.social" />
-    </label>
-    <label>
-      Website URL (full app)
-      <input id="site-url" type="text" placeholder="https://whatsplan.social" />
-    </label>
-    <label>
-      Session ID <span class="hint">(auto-fills after you open the site)</span>
-      <input id="sid" type="text" placeholder="auto-detected from whatsplan.social" />
-    </label>
-    <div class="settings-actions">
-      <button id="save-btn" class="primary">Save</button>
-      <span id="save-hint" class="hint"></span>
-    </div>
-  </section>
+  <!-- Polite announcements for screen readers (refreshes, task changes) -->
+  <p id="live" class="sr" role="status" aria-live="polite"></p>
 
-  <!-- Main content -->
-  <main id="content">
-    <div id="empty" class="empty hidden">
-      <p id="empty-msg">Set your backend URL in settings to load your planner.</p>
-    </div>
+  <main id="main" class="popup-b">
+    <!-- Signed out: the extension's own sign-in (FR-25) -->
+    <section id="view-signin" class="view" aria-labelledby="signin-title" hidden>
+      <div class="tile tile-w stack">
+        <h1 id="signin-title" class="signin-title">Sign in to see your planner</h1>
+        <p class="meta">This creates its own extension session. You can end it any time from Settings › Security on the website.</p>
+      </div>
 
-    <div id="planner">
-      <details open class="group" data-col="meetings">
-        <summary><span class="g-icon">📅</span> Meetings <span class="count" id="count-meetings">0</span></summary>
-        <ul id="list-meetings" class="list"></ul>
-      </details>
+      <p id="signin-notice" class="note" hidden></p>
 
-      <details open class="group" data-col="tasks">
-        <summary><span class="g-icon">✅</span> Tasks <span class="count" id="count-tasks">0</span></summary>
-        <ul id="list-tasks" class="list"></ul>
-      </details>
+      <form id="signin-form" class="stack" novalidate>
+        <div id="step-password" class="stack">
+          <div class="field">
+            <label for="email">Email</label>
+            <input class="input" id="email" name="email" type="email" autocomplete="username" spellcheck="false" required />
+          </div>
+          <div class="field">
+            <label for="password">Password</label>
+            <input class="input" id="password" name="password" type="password" autocomplete="current-password" required />
+          </div>
+        </div>
 
-      <details open class="group" data-col="announcements">
-        <summary><span class="g-icon">📢</span> Announcements <span class="count" id="count-announcements">0</span></summary>
-        <ul id="list-announcements" class="list"></ul>
-      </details>
-    </div>
+        <div id="step-code" class="stack" hidden>
+          <p class="meta" id="code-help">Enter the 6-digit code from your authenticator app.</p>
+          <div class="field" id="field-totp">
+            <label for="totp">Authenticator code</label>
+            <input class="input input-code" id="totp" name="totp" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" aria-describedby="code-help" />
+          </div>
+          <div class="field" id="field-recovery" hidden>
+            <label for="recovery">Recovery code</label>
+            <input class="input" id="recovery" name="recovery" type="text" autocomplete="off" spellcheck="false" placeholder="xxxx-xxxx-xx" />
+          </div>
+          <div class="row wrap">
+            <button id="toggle-recovery" class="btn btn-ghost btn-sm" type="button">Use a recovery code instead</button>
+            <button id="start-over" class="btn btn-ghost btn-sm" type="button">Start over</button>
+          </div>
+        </div>
+
+        <p id="signin-error" class="err" role="alert" hidden></p>
+        <button id="signin-btn" class="btn btn-primary btn-block" type="submit">Sign in</button>
+      </form>
+    </section>
+
+    <!-- Signed in: planner only (UR-09) -->
+    <section id="view-planner" class="view" aria-label="Planner" hidden>
+      <div id="planner-msg" class="note" hidden></div>
+      <section id="nextup" class="tile tile-w" aria-labelledby="nextup-h" hidden></section>
+      <section class="tile" aria-labelledby="meetings-h">
+        <div class="tile-h"><h2 id="meetings-h">Meetings</h2><span class="label" id="meetings-count"></span></div>
+        <div id="list-meetings" class="list"></div>
+      </section>
+      <section class="tile" aria-labelledby="tasks-h">
+        <div class="tile-h"><h2 id="tasks-h">Tasks</h2><span class="label" id="tasks-count"></span></div>
+        <div id="list-tasks" class="list"></div>
+      </section>
+      <section class="tile" aria-labelledby="ann-h">
+        <div class="tile-h"><h2 id="ann-h">Announcements</h2><span class="label" id="ann-count"></span></div>
+        <div id="list-announcements" class="list"></div>
+      </section>
+    </section>
+
+    <!-- Loading -->
+    <section id="view-loading" class="view loading" hidden>
+      <p class="meta">Loading your planner…</p>
+    </section>
   </main>
 
-  <!-- Footer -->
-  <footer class="footer">
-    <button id="open-app" class="open-app">Open full app ↗</button>
+  <footer class="popup-f">
+    <button id="open-app" class="btn btn-block" type="button">
+      <svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-8.5 8.5M18 14v4.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10"/></svg>
+      Open full app
+    </button>
   </footer>
 
   <script src="popup.js"></script>

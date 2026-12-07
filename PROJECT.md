@@ -1,191 +1,81 @@
-# WhatsPlan — Project Status & Handbook
+# WhatsPlan: project history
 
-> Single source of truth for what WhatsPlan is, what's built, how to run it,
-> and what's left. Last updated: 2026-06-19.
+## 1. Hackathon prototype (June 2026)
 
-WhatsPlan turns fast-moving WhatsApp group chats into organized, actionable
-plans: it reads selected chats, an AI classifies messages into **meetings /
-tasks / announcements**, and you organize them on **boards** (Kanban,
-Calendar, etc.) — with gamified streaks and badges to keep you motivated.
+We built WhatsPlan in four days (17 to 21 June 2026) for the **KrackedDevs Vibeathon**, an online
+hackathon run by the KrackedDevs developer community. It placed **4th**.
 
----
+- **18 June:** front end.
+- **18–19 June:** WhatsApp bridge and classifier.
+- **20 June:** first deployment at whatsplan.social.
 
-## 1. Product direction (important)
+The prototype had:
 
-We explored **two** product shapes during development:
+- a React 19 / TanStack Start front end
+- a Node.js + Express + Socket.IO back end
+- `whatsapp-web.js` driving a headless Chromium
+- a Groq classifier with a keyword fallback
+- a 24-hour message purge
+- boards, eight themes, streaks and badges
 
-| Direction | Status | Why |
-| --- | --- | --- |
-| **A. Web app** (React + backend, stores data, connects WhatsApp via QR) | ✅ **THIS IS THE PRODUCT** | Chosen by the user. Full boards/gamification/DB features. |
-| B. Privacy Chrome extension (on-device, no storage, read-only) | 🗑️ Removed | Was built (`extension/` + `otp-service/`) then deleted during cleanup. Recoverable from git commit `c58abc4` if ever needed. |
+After the hackathon we added:
 
-**The web app wins.** The extension was removed during cleanup. The
-"100% privacy / no storage / read-only" rules from that idea **do not apply**
-to the web app.
+- multi-tenant sessions (one WhatsApp link per browser)
+- a Chrome extension
+- the animated Pixel Cat companion with AI replies and reminders
+- instant loading from a local cache
+- a GitHub Actions deploy to one VM behind nginx and Let's Encrypt
 
----
+It was built to win a demo, not to look after people's data.
 
-## 2. Architecture
+## 2. Prototype review (November 2026)
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│  FRONTEND  (TanStack Start + React 19 + Tailwind v4)         │
-│  src/components/WhatsPlanApp.tsx  ← the entire single-file UI │
-│  src/lib/api.ts                  ← REST + Socket.IO client   │
-│        │  http / websocket                                   │
-│        ▼                                                      │
-│  BACKEND  (Node + Express + Socket.IO)   → server/           │
-│   • whatsapp-web.js  (headless Chromium, QR login)           │
-│   • Gemini classifier (+ keyword fallback)                   │
-│   • Store: Firestore  OR  local file (data/store.json)       │
-│   • 24h retention sweep (auto-deletes raw messages)          │
-└─────────────────────────────────────────────────────────────┘
-   Docker Compose runs both:  web :8080   api :4000
-```
+For CS325 (Software Engineering, Fall 2026, Option B) we reviewed every server module, the extension
+and the deployment files. Each of the 18 findings (PA-01 to PA-18, SRS Appendix C.1) became one or
+more requirements in the **WhatsPlan 2.0 SRS**, which has 27 functional and 25 non-functional
+requirements. The worst findings:
 
-**Stack**
-- Frontend: React 19, TailwindCSS v4, Framer Motion, TanStack Start, qrcode.react, lucide-react
-- Backend: Node ≥18 (ESM), Express, Socket.IO, whatsapp-web.js, @google/generative-ai, firebase-admin
-- Infra: Docker + docker-compose, Firebase Firestore (project `whatsplan-db`)
+| ID | Finding |
+|---|---|
+| PA-01 | Identity was a random ID in `localStorage`, sent as `X-WP-Session`. It never expired, and anyone who copied it got the WhatsApp link. |
+| PA-02 / PA-04 | One-time codes came from `Math.random()`, were stored in plain text, and code requests had no limit. |
+| PA-03 | Everything lived in one plain-text JSON file. |
+| PA-07 | Sending was allowed unless `READ_ONLY=true` was set. |
+| PA-08 | WhatsApp session folders sat unencrypted on the Docker volume. |
+| PA-09 | The extension had host access to every site plus `scripting`, and copied the session ID out of any open tab. |
+| PA-14 | Chromium ran with `--no-sandbox`. |
+| PA-17 | There was no audit trail at all. |
 
----
+## 3. Version 2.0 (December 2026)
 
-## 3. Repository map
+Version 2.0 keeps the web app, the API, the WhatsApp bridge, the classifier with its fallback and
+the 24-hour purge. Everything else was replaced or hardened. This is SRS Table 3, as implemented:
 
-```
-WhatsPlan/
-├─ PROJECT.md                  ← this file
-├─ DOCKER.md                   ← docker run guide + API key/DB/WhatsApp explainer
-├─ docker-compose.yml          ← web + api services
-├─ firebase.json, firestore.rules
-│
-├─ src/                        ← FRONTEND (web app — the product)
-│  ├─ components/WhatsPlanApp.tsx   ← ~3000-line single-file app (everything UI)
-│  ├─ lib/api.ts                    ← backend client + React hooks (useSession, useChats,
-│  │                                  useMessages, usePlanner, useBoards, useSyncedDoc)
-│  └─ routes/, router.tsx, ...
-│
-├─ server/                     ← BACKEND
-│  ├─ src/index.js             ← Express + Socket.IO bootstrap + crash guards
-│  ├─ src/config.js            ← env loading
-│  ├─ src/routes.js            ← all /api routes
-│  ├─ src/retention.js         ← 24h message auto-purge
-│  ├─ src/whatsapp/client.js   ← whatsapp-web.js lifecycle, QR, scan, classify
-│  ├─ src/ai/classifier.js     ← Gemini + heuristic fallback
-│  ├─ src/store/{index,firestore,memory}.js  ← swappable storage
-│  ├─ .env  /  .env.example
-│  ├─ serviceAccount.json      ← Firebase admin key (GITIGNORED — see security)
-│  └─ Dockerfile
-```
+| Area | Prototype | Version 2.0 |
+|---|---|---|
+| Identity | Random session ID in `localStorage`; no account or recovery | Email and password accounts with email verification, server-side sessions (idle 24 h, absolute 14 days), lockout after 5 failures, authenticator app (TOTP), session list with "end session" |
+| Verification codes | `Math.random()`, plain text, unlimited requests | 6 digits from a CSPRNG, scrypt-hashed, 10-minute expiry, 5 tries, 5 requests an hour |
+| Storage | `data/store.json` rewritten on every change | SQLite (WAL, `synchronous=FULL`); message text, previews, TOTP secrets and WhatsApp session archives encrypted with AES-256-GCM; key on a separate volume; daily encrypted backups without message text |
+| WhatsApp sending | On unless `READ_ONLY=true` | Read-only for every new link; turning it off needs a step-up and is logged; max 20 sends/hour |
+| Consent | Server-wide `WATCH_CHATS` filter; 30-second verification window | Per-chat AI reading switch, off by default; 5-minute step-up window (CR-02) |
+| AI | Loose parsing of the model reply | Message as quoted data in a fixed prompt, strict output schema, 10 s timeout → keyword classifier, links kept only if they appear in the message, approved meeting domains only |
+| Browser extension | All-sites host access + `scripting`; read the site's storage | Own sign-in and revocable token; host access to the WhatsPlan origin only (CR-03) |
+| Data rights | 24 h purge (could be turned off); no export or deletion | Purge can't be turned off (max 72 h); JSON export; account deletion |
+| Accountability | Console logs with email addresses | Append-only audit log (180 days) shown to each user; admin health view with no access to content; no emails or codes in logs |
+| Platform | Root containers, `--no-sandbox`, all ports public, deploy on every push | Non-root containers, Chromium sandbox on (seccomp profile), only the proxy is published, TLS 1.2+ with HSTS, CI runs a secret scan and tests before any deploy |
+| UI | Eight themes on the WhatsApp-green palette | One Nothing-style design (CR-04); Calls tab removed |
 
----
+The full list of change requests is in [docs/CHANGE-LOG.md](docs/CHANGE-LOG.md). Operating
+procedures are in [docs/OPERATIONS.md](docs/OPERATIONS.md).
 
-## 4. What's BUILT (done ✅)
+## 4. Upgrading a prototype deployment
 
-### Backend (`server/`)
-- WhatsApp connection via `whatsapp-web.js` — QR login, auto-reconnect, session persisted in a Docker volume.
-- Message pipeline: incoming message → store → AI classify → emit live to frontend.
-- Gemini classifier with a keyword fallback (works with no API key).
-- Storage: Firestore **or** local file store (auto-selects; falls back gracefully).
-- REST API: `/session`, `/chats`, `/chats/:id/messages`, `/groups`, `/meetings`, `/tasks`, `/announcements`, `/boards`, `/state/:key`.
-- Socket.IO live events: `status`, `qr`, `message`, `item`, `purged`.
-- Resilience: global crash guards, stale Chromium-lock auto-clear, retrying chat sync, read-only mode (`READ_ONLY`), watched-groups filter (`WATCH_CHATS`), 24h retention sweep.
+Prototype data can't be carried over. Accounts are new, and the old WhatsApp sessions were stored
+unencrypted. The deploy pipeline runs `deploy/migrate-v2.sh` once. It removes `store.json` and the
+old `wwebjs_auth/` sessions from the volume and hands the volume to the non-root container user.
+Users then create an account and link WhatsApp again. See [DOCKER.md](DOCKER.md) for the host-nginx
+change.
 
-### Frontend (`src/`)
-- **Auth = your real WhatsApp** — scan the QR to enter; your number is your identity (no email/password). Sign out unlinks.
-- **Chats** — real chat list (119 groups synced in testing), live message history on open, send box (disabled in read-only).
-- **Planner** — Meetings / Tasks / Announcements, live-updating from the classifier; edit/complete/pin/delete.
-- **Boards** — Kanban/Table/Roadmap/Calendar/Checklist/Notes; persist to backend (offline-safe).
-- **Gamification** — badges/streak/XP, persisted to backend.
-- **Pixel Cat companion** — `PixelCat` (`src/components/PixelCat.jsx`): an animated sprite cat rendered from `public/cat-spritesheet.png` (12 actions × 24 frames). Roams, reacts to typing/scroll/idle, chat popup + reminders. Sheet is generated from the source art by `virtual_pet_cat/process_spritesheet.py`. Toggle/configure in Settings → Pixel Cat.
+## 5. Team
 
-### Teammate's 9-section UI pass (all ✅)
-1. **Pixel-art logo** (`crispEdges`, flat fills, rect checkmarks).
-2. **Boards quick-create** row (double-click a style to start).
-3. **Board type switcher** — ↺ on cards + "Style" button in header (preserves tasks).
-4. **Jira card modal** — status, due date+time, deadline pill, assignee quick-picks, @mentions, comments thread, tags.
-5. **Calendar fixes** — z-50, spring, Cancel, disabled-Save, endDate/assignee/priority, color-picker fix.
-6. **Share modal** — 3 tabs (🔗 Link / 💬 WhatsApp / QR).
-7. **Settings account** — Connect-WhatsApp QR panel + Frontend→Backend connection map.
-8. **AppShell** — `useGamification` tracks streak/XP and returns `completedToday`.
-
-### Infra
-- Docker Compose (web + api), Firestore rules (deny-all; admin bypasses).
-
----
-
-## 5. How to RUN
-
-```bash
-# 1. Backend + frontend together (recommended)
-docker compose up --build
-#    → frontend  http://localhost:8080
-#    → backend   http://localhost:4000
-#    Open the app, scan the WhatsApp QR, you're in.
-
-# --- OR run pieces manually ---
-# Backend
-cd server && npm install && cp .env.example .env && npm run dev
-# Frontend
-bun install && bun dev
-```
-
-**Config lives in `server/.env`:**
-- `GEMINI_API_KEY` — smarter classification (blank = keyword fallback).
-- `FIREBASE_PROJECT_ID` + `GOOGLE_APPLICATION_CREDENTIALS` — Firestore (blank = local file store).
-- `WATCH_CHATS` — comma-separated group names to watch (blank = all groups). Discover names via `GET /api/groups`.
-- `READ_ONLY=true` — never send (ban-safety; recommended).
-- `RETENTION_HOURS=24` — raw messages auto-deleted after N hours.
-
-**Frontend → backend URL:** `VITE_API_URL` (defaults to `http://localhost:4000`).
-
----
-
-## 6. Known issues / caveats
-
-- **Not yet run end-to-end after the latest UI pass.** All recent changes are syntax/parse-verified and bracket-balanced, but there's no `bun`/build in the authoring environment. Verify visually on `bun dev` / `docker compose up`.
-- **whatsapp-web.js is unofficial** — it can break when WhatsApp updates its web client, and automation risks number flags/bans. Keep `READ_ONLY=true`; never auto-send/bulk-send. Consider a secondary number for testing.
-- **Firestore currently DISABLED in `server/.env`** (commented out) because the Firestore database hadn't been created in the console — the app uses the local file store. To re-enable: create the DB (Firebase Console → Build → Firestore Database → Create database), uncomment the two `FIREBASE_*` lines, then `docker compose up -d --force-recreate api`.
-- **Calls tab is empty by design** — whatsapp-web.js doesn't expose call history.
-- **Assignee/@mention are free-text / quick-picks** — real WhatsApp contact resolution needs backend wiring.
-
----
-
-## 7. 🔴 SECURITY — action required
-
-- The Firebase **service-account private key** (`server/serviceAccount.json`) was pasted into chat during setup, so it must be treated as **compromised**. **Rotate it:** Firebase Console → Project settings → Service accounts → delete the old key → generate a new one → replace the file (same path). It is gitignored, so it won't be committed.
-- The Firebase **web** `apiKey` is public by design (not a secret) — fine to expose.
-- Keep `serviceAccount.json`, `server/.env`, and any tokens out of git (already gitignored).
-
----
-
-## 8. What's LEFT / next steps
-
-**Backend wiring (frontend is ready for it):**
-- Re-enable + verify Firestore (create the DB, flip env).
-- Real contact resolution for assignee/@mentions (WhatsApp contacts → board).
-- Board sharing endpoints: `POST /api/boards/:id/publish`, `POST /api/whatsapp/send`.
-
-**Product polish:**
-- Calendar: drag events, week view.
-- Board: drag-and-drop cards between columns.
-- Multi-user / real accounts (currently single-user = one linked WhatsApp).
-
-**Cleanup (done 2026-06-19):**
-- ✅ Removed dead code (`FoxPlaceholder`, `petMotion`, `HATCH_MANIFEST`, `boardToText`, `WALogo`).
-- ✅ Removed the shelved `extension/` + `otp-service/` (recoverable from git commit `c58abc4`).
-
----
-
-## 9. Backend connection map (for whoever wires it)
-
-| Feature | Endpoint | Where |
-| --- | --- | --- |
-| Chats | `GET /api/chats`, `/chats/:id/messages` | `src/lib/api.ts` ↔ `server/src/routes.js` |
-| Planner | `GET /api/meetings\|tasks\|announcements` | `src/lib/api.ts` ↔ `server/src/routes.js` |
-| Boards | `GET/PUT /api/boards` | `src/lib/api.ts` ↔ `server/src/routes.js` |
-| Gamification/state | `GET/PUT /api/state/:key` | `src/lib/api.ts` ↔ `server/src/routes.js` |
-| WhatsApp session/QR | `POST /api/session/start`, `GET /api/session`, socket `qr` | `server/src/whatsapp/client.js` |
-| Groups (for WATCH_CHATS) | `GET /api/groups` | `server/src/whatsapp/client.js` |
-
-See also the live "Frontend → Backend connection map" panel in **Settings → Account**.
+Fatima Rehman (group lead) and Ali Kamran. CS325 instructor: Mr. Muhammad Huzaifa Shah.

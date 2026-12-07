@@ -1,0 +1,92 @@
+# WhatsPlan 2.0 — the `proxy` container as the TLS edge (docker-compose.tls.yml),
+# for hosts that do NOT run their own nginx. NFR-04: TLS 1.2+ only, plain HTTP
+# redirected with 301, HSTS max-age ≥ 180 days.
+#
+# This file is a template: the nginx image replaces ${WP_DOMAIN} at start-up.
+# Certificates come from the host's Let's Encrypt directory, mounted read-only.
+
+# Resolve the api/web container names per request through Docker's DNS
+# (127.0.0.11). Without this nginx pins the IPs it saw at start-up, and every
+# deploy that recreates api or web would leave the proxy returning 502s.
+resolver 127.0.0.11 valid=10s ipv6=off;
+
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+server {
+    listen 80;
+    server_name ${WP_DOMAIN};
+    server_tokens off;
+    set $api_upstream http://api:4000;
+    set $web_upstream http://web:8080;
+
+    # Let's Encrypt HTTP-01 renewals (webroot), if used.
+    location /.well-known/acme-challenge/ { root /var/www/certbot; }
+    # Container healthcheck only; returns { "ok": true }.
+    location = /health { proxy_pass $api_upstream; access_log off; }
+    location / { return 301 https://$host$request_uri; }
+}
+
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name ${WP_DOMAIN};
+    server_tokens off;
+    set $api_upstream http://api:4000;
+    set $web_upstream http://web:8080;
+    client_max_body_size 1m;
+
+    ssl_certificate     /etc/letsencrypt/live/${WP_DOMAIN}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/${WP_DOMAIN}/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305;
+    ssl_prefer_server_ciphers off;
+    ssl_session_timeout 1d;
+    ssl_session_cache shared:WPSSL:10m;
+    ssl_session_tickets off;
+
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+
+    # This is the edge: overwrite (never append) the client address so it
+    # cannot be spoofed with a forged X-Forwarded-For.
+    location /api/ {
+        proxy_pass $api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header Connection        "";
+        proxy_read_timeout 120s;
+    }
+
+    location /socket.io/ {
+        proxy_pass $api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade           $http_upgrade;
+        proxy_set_header Connection        $connection_upgrade;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_read_timeout 1h;
+        proxy_send_timeout 1h;
+    }
+
+    location = /health {
+        proxy_pass $api_upstream;
+        access_log off;
+    }
+
+    location / {
+        proxy_pass $web_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host              $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header Connection        "";
+    }
+}

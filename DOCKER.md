@@ -1,144 +1,134 @@
-# Running WhatsPlan with Docker
-
-One command brings up the whole stack:
-
-- **web** — the React/TanStack frontend → http://localhost:8080
-- **api** — the backend (WhatsApp listener + Gemini classifier + REST/Socket.IO) → http://localhost:4000
+# Running WhatsPlan 2.0 with Docker
 
 ```bash
-docker compose up --build
+docker compose up -d --build        # from the repo root
 ```
 
-That's it. Open http://localhost:8080. The first build takes a few minutes
-(it installs Chromium into the api image for WhatsApp).
+Open **http://localhost:8090**. The first build takes several minutes, because the api image installs
+Chromium. Run compose **from the repo root**: the seccomp profile path is relative to it.
 
-> Works out of the box with **no API key and no database setup** — it falls
-> back to a built-in keyword classifier and a local file store. Add the
-> Gemini key / Firebase later to upgrade (see below); your data persists.
+Stop with `docker compose down`. Add `-v` only if you really mean to delete every account, the
+WhatsApp links **and the encryption key**.
 
-To stop: `Ctrl+C`, or `docker compose down` (add `-v` to also wipe the
-WhatsApp login + stored data).
+## Services
 
----
+| Service | Image | Published | Role |
+|---|---|---|---|
+| `proxy` | `nginx:1.27-alpine` | `127.0.0.1:8090` (`HTTP_BIND`, `HTTP_PORT`) | The only entry point. `/api/*`, `/socket.io/*` (WebSocket) and `/health` go to `api`; everything else, including `/b/<token>` shared boards, goes to `web`. Same origin, so cookies and CORS stay simple. |
+| `api` | `./server` | `127.0.0.1:4000` (legacy, loopback only) | Node 22 API + one Chromium per linked WhatsApp account. Runs as `node` (uid 1000). |
+| `web` | `./Dockerfile` | — | TanStack Start SSR server on :8080. Runs as `node`. `VITE_API_URL` defaults to empty, meaning same origin. |
 
-## 1. Where the API key goes (Gemini)
+| Volume | Mounted at | Holds |
+|---|---|---|
+| `wa-data` | `/app/data` | `whatsplan.db` (SQLite), `wa-sessions/*.zip.enc` (encrypted WhatsApp sessions), `backups/*.db.enc` (encrypted daily backups, 7 days) |
+| `wa-keys` | `/run/whatsplan-keys` | `data.key`, the AES-256-GCM key. It is on a **separate** volume, so a copy of `wa-data` alone can't be decrypted (NFR-08). Back it up (docs/OPERATIONS.md §4). |
 
-The classifier uses Google Gemini. The key lives in **`server/.env`** — it is
-*never* baked into the image; compose injects it at runtime.
+The decrypted, live Chromium profile of a running link lives in the container's own filesystem
+(`/home/node/wa-live`), never on a volume.
 
-```bash
-cp server/.env.example server/.env
-```
+## Configuration
 
-Then edit `server/.env`:
+- **`deploy/api.defaults.env`** (committed) provides safe defaults: `NODE_ENV=production`,
+  `CORS_ORIGIN` and `PUBLIC_APP_URL` set to `http://localhost:8090`, and `TZ=Asia/Karachi`.
+- **`server/.env`** (optional, never committed) is loaded after it and wins. Every variable is
+  documented in `server/.env.example`.
+- **Production** needs at least:
 
 ```ini
-GEMINI_API_KEY=AIza...your-key...
-GEMINI_MODEL=gemini-1.5-flash
+CORS_ORIGIN=https://whatsplan.social
+PUBLIC_APP_URL=https://whatsplan.social
+BREVO_API_KEY=...
+EMAIL_FROM=WhatsPlan <noreply@whatsplan.social>
+GROQ_API_KEY=...
+ADMIN_EMAILS=ops@example.com
 ```
 
-Get a free key at <https://aistudio.google.com/app/apikey>. Restart the api
-container to pick it up:
+- **Changing `HTTP_PORT`:** also set `CORS_ORIGIN` and `PUBLIC_APP_URL` to the new origin in
+  `server/.env`.
+- **Applying changes:** `docker compose up -d api`
+
+## Chromium sandbox (NFR-14)
+
+The API never launches Chromium with `--no-sandbox`. Inside the container, Chromium's sandbox
+creates an **unprivileged user namespace**. Docker's default seccomp profile only allows the
+`clone`/`unshare` namespace flags to containers with `CAP_SYS_ADMIN`, so the `api` service uses
+`deploy/seccomp/chromium.json`. That profile is Docker's default plus `clone`, `unshare`, `setns`
+and `chroot`; it is regenerated with `deploy/seccomp/make-chromium-profile.py`.
+
+On top of that profile, the container:
+
+- runs as uid 1000
+- keeps **no** capabilities (`cap_drop: [ALL]`)
+- sets `no-new-privileges`
+
+So the namespaces Chromium creates give it nothing on the host.
+
+The host kernel must allow unprivileged user namespaces:
+
+- **Ubuntu 22.04 / Debian 12:** allowed by default, nothing to do.
+- **Ubuntu 23.10 / 24.04+:** AppArmor restricts them
+  (`kernel.apparmor_restrict_unprivileged_userns=1`). Either set that sysctl to `0`, or give the
+  container an AppArmor profile that allows `userns`. If the sandbox can't start, linking fails
+  with a "No usable sandbox" error in `docker compose logs api`. **Do not** add `--no-sandbox` as
+  a workaround.
+
+To check (NFR-14 metric):
 
 ```bash
-docker compose up -d --build api
+docker compose exec api ps -eo user:12,pid,args | grep -i chrom   # every Chromium line: user "node"
 ```
 
-**No key?** Leave it blank — the server logs `Classifier: heuristic fallback`
-and still sorts messages using keyword rules. You can add the key anytime.
+## TLS (NFR-04)
 
----
+**A. Host nginx in front (the current VM).** Install `deploy/nginx/host-tls.conf`, which gives you:
 
-## 2. The database connection
+- TLS 1.2/1.3 only
+- `http://` redirected to `https://` with a 301
+- HSTS with a one-year max-age
+- everything proxied to `127.0.0.1:8090`
 
-There are two modes; the server picks automatically based on `server/.env`.
-
-### Default — local file store (zero setup)
-With no Firebase config, everything is written to `/app/data/store.json`
-inside the api container. That folder is a **named Docker volume**
-(`wa-data`), so your meetings/tasks/boards/etc. **survive restarts**. Nothing
-to configure — good for testing.
-
-### Firebase Firestore (optional, free tier)
-1. Create a Firebase project + Firestore database.
-2. Project settings → **Service accounts → Generate new private key** → save
-   the JSON as `server/serviceAccount.json`.
-3. In `server/.env`:
-   ```ini
-   FIREBASE_PROJECT_ID=your-project-id
-   GOOGLE_APPLICATION_CREDENTIALS=/app/serviceAccount.json
-   ```
-4. Mount the key into the container — add this under the `api` service in
-   `docker-compose.yml`:
-   ```yaml
-       volumes:
-         - wa-data:/app/data
-         - ./server/serviceAccount.json:/app/serviceAccount.json:ro
-   ```
-5. `docker compose up -d --build api`. The log should say
-   `Storage: Firestore`.
-
-Where the data goes: collections `chats`, `messages`, `meetings`, `tasks`,
-`announcements`, `boards`, `state` — same shapes in both modes, so switching
-is seamless.
-
----
-
-## 3. How WhatsApp connecting works
-
-WhatsApp has no open API for personal accounts, so the backend runs
-`whatsapp-web.js`: a **headless Chromium inside the api container** that logs
-in exactly like WhatsApp Web — you link it once by scanning a QR with your
-phone.
-
-The flow:
-
-1. **Open the app** (http://localhost:8080). On the login screen's QR panel —
-   or the **Chats** tab's "Connect" banner — the frontend asks the backend to
-   start a session.
-2. **Backend boots Chromium** and emits a **QR code**, which streams to the
-   browser live over Socket.IO. Status goes `initializing → qr`.
-3. **Scan it** from your phone: WhatsApp → **Settings → Linked devices →
-   Link a device** → point at the QR on screen.
-4. Status moves `qr → authenticated → ready`. You're linked.
-5. From now on, **every message in your watched group chats** flows into the
-   backend, gets classified (meeting / task / announcement / chatter), and
-   shows up live in **Chats** and the **Planner** tab.
-
-The login is saved in the `wa-data` volume (`/app/data/wwebjs_auth`), so after
-the first scan you **stay linked across restarts** — no re-scanning unless you
-log out or run `docker compose down -v`.
-
-**Choosing which groups to watch** — by default it watches *all* group chats.
-To narrow it, set in `server/.env` (partial name match, comma-separated):
-```ini
-WATCH_CHATS=Project Alpha, Family
+```bash
+sudo cp deploy/nginx/host-tls.conf /etc/nginx/sites-available/whatsplan.conf
+sudo ln -sf /etc/nginx/sites-available/whatsplan.conf /etc/nginx/sites-enabled/whatsplan.conf
+sudo nginx -t && sudo systemctl reload nginx
 ```
 
-**Safety note:** this drives a *personal* WhatsApp account. The agent only
-*reads* and classifies — it never auto-replies or sends bulk messages, which
-is what gets numbers flagged. Sending only happens when *you* type in a chat.
+**B. No host nginx.** The proxy container becomes the TLS edge on 80/443, using certificates from
+the host's `/etc/letsencrypt`:
 
----
+```bash
+sudo certbot certonly --standalone -d whatsplan.social      # once, before the first start
+WP_DOMAIN=whatsplan.social docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d --build
+```
 
-## Handy commands
+## Upgrading the existing VM from the prototype
 
-| Command | What it does |
-| ------- | ------------ |
-| `docker compose up --build` | Build + run everything (foreground, see logs) |
-| `docker compose up -d --build` | Same, detached (background) |
-| `docker compose logs -f api` | Watch backend logs (QR status, classifications) |
-| `docker compose restart api` | Restart just the backend |
-| `docker compose down` | Stop containers (keeps your WhatsApp login + data) |
-| `docker compose down -v` | Stop **and** wipe the `wa-data` volume (fresh start) |
+The CI deploy job does steps 1 and 2 automatically, in this order: build first, so a failed
+build leaves the old site running, then migrate, then start. Step 3 is a one-time manual change.
 
-## Troubleshooting
+1. **Build:** `sudo docker compose build`.
+2. **Volume migration, then start:** `sudo bash deploy/migrate-v2.sh && sudo docker compose up -d --remove-orphans`.
+   - The migration is idempotent. It deletes the prototype's unencrypted `store.json` and
+     `wwebjs_auth/` sessions (PA-03, PA-08), which v2.0 can't use.
+   - It also gives the `wa-data` volume to uid 1000, so the non-root API can write to it.
+   - Users sign up again and re-link WhatsApp once.
+   - The old host nginx keeps working unchanged: `127.0.0.1:8090` now answers for every path,
+     and `127.0.0.1:4000` still answers for `/api` and `/socket.io`.
+3. **Host nginx:** replace the old server block with `deploy/nginx/host-tls.conf` (above), which
+   sends everything to `:8090`. Then remove the `127.0.0.1:4000` port from the `api` service in
+   `docker-compose.yml`.
+4. **`server/.env`:** remove the prototype variables that no longer exist (`READ_ONLY`,
+   `WATCH_CHATS`, `WATCH_DMS`, `VERIFY_WINDOW_SECONDS`, `OTP_TTL_MINUTES`, `GEMINI_*`,
+   Firebase), and add `ADMIN_EMAILS`.
 
-- **`env file ... not found`** — your Docker Compose is older than v2.24.
-  Just create the file: `cp server/.env.example server/.env`.
-- **QR never appears / Chromium errors** — check `docker compose logs -f api`.
-  Give Docker a bit more memory (Chromium is heavy); the image already passes
-  `--no-sandbox --disable-dev-shm-usage`.
-- **Frontend can't reach the API** — make sure port `4000` is published and
-  nothing else is using it. The browser talks to `http://localhost:4000`
-  (not the `api` service name — it runs on your host, not in Docker).
+## Useful commands
+
+```bash
+docker compose ps                         # health of all three services
+docker compose logs -f api                # API log (no emails, codes, QR data or message text)
+docker compose exec api ls /app/data/backups
+docker compose build api && docker compose up -d api   # rebuild only the API
+```
+
+Backups, the restore drill, key handling and monitoring are covered in
+[docs/OPERATIONS.md](docs/OPERATIONS.md).

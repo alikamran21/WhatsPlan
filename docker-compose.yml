@@ -1,50 +1,95 @@
-# Pin the Compose project name so it's isolated from the other stacks already
-# running on this VM (phantasm_*, nextjs-app). `docker compose down/up` here only
-# touches whatsplan-* containers.
+# WhatsPlan 2.0 — one command start (NFR-20):  docker compose up -d --build
+# then open http://localhost:8090
+#
+# Layout (SRS 7.5, Physical view):
+#   proxy  nginx; the ONLY service with a published port (127.0.0.1:8090 by
+#          default). Same-origin routing: /api + /socket.io → api, rest → web.
+#          TLS sits in front of it: the host nginx (deploy/nginx/host-tls.conf)
+#          or the proxy itself with docker-compose.tls.yml.
+#   api    Node API + one sandboxed, non-root Chromium per linked WhatsApp
+#          account (NFR-14). Talks to WhatsApp, Groq and Brevo.
+#   web    TanStack Start SSR server for the website.
+#
+# Pinned project name keeps this stack isolated from other stacks on the VM.
 name: whatsplan
 
 services:
-  # ── Backend: WhatsApp listener + classifier + API ─────────────────────
   api:
     build: ./server
     container_name: whatsplan-api
-    # Headless Chromium (whatsapp-web.js) crashes with "Target closed" when the
-    # container's shared memory is too small. Give it a roomy /dev/shm.
-    shm_size: "1gb"
-    ports:
-      # 4000 is free on this VM (not used by phantasm_* / nextjs-app).
-      - "4000:4000"
-    environment:
-      # Use the system Chromium baked into the image (set here so it can't be
-      # overridden by an empty value in server/.env).
-      - PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium
+    # Later files win: committed safe defaults first, then your server/.env
+    # (keys, CORS_ORIGIN, ADMIN_EMAILS, …). server/.env is optional.
     env_file:
-      # Loads server/.env into the container (EMAIL_PROVIDER, keys, etc.).
-      # Create it first: copy server/.env.example to server/.env.
-      - ./server/.env
+      - path: ./deploy/api.defaults.env
+        required: true
+      - path: ./server/.env
+        required: false
+    # Fixed paths that must match the volumes below; set here so a stale
+    # server/.env cannot point them somewhere else.
+    environment:
+      DATA_DIR: /app/data
+      WP_KEY_FILE: /run/whatsplan-keys/data.key
+      WA_LIVE_DIR: /home/node/wa-live
+      PUPPETEER_EXECUTABLE_PATH: /usr/bin/chromium
     volumes:
-      # Persists the WhatsApp login + local store so you don't rescan the QR
-      # on every restart.
+      # SQLite DB, encrypted WhatsApp session archives, encrypted backups.
       - wa-data:/app/data
+      # The data encryption key lives on its OWN volume, never on wa-data, so a
+      # copy of the data volume alone cannot be decrypted (NFR-08). Back the
+      # key up separately (docs/OPERATIONS.md).
+      - wa-keys:/run/whatsplan-keys
+    # NFR-14: Chromium runs non-root (USER node in the image) with its sandbox
+    # ON. The sandbox needs unprivileged user namespaces, which Docker's
+    # default seccomp profile only allows with CAP_SYS_ADMIN; this profile is
+    # Docker's default plus clone/unshare/setns/chroot (see deploy/seccomp/).
+    # The container keeps no capabilities at all.
+    security_opt:
+      - seccomp=./deploy/seccomp/chromium.json
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # Headless Chromium crashes ("Target closed") with a small /dev/shm.
+    shm_size: "1gb"
+    # Backwards compatibility with the existing VM, whose host nginx still
+    # sends /api and /socket.io straight to :4000. Loopback only — never
+    # reachable from outside. Remove once the host uses deploy/nginx/host-tls.conf.
+    ports:
+      - "127.0.0.1:4000:4000"
     restart: unless-stopped
 
-  # ── Frontend: the React/TanStack app (dev server) ─────────────────────
   web:
     build:
       context: .
       args:
-        # Production build inlines VITE_API_URL into the client bundle at build
-        # time. Served behind nginx at https://whatsplan.social, which routes
-        # /api/* and /socket.io/* to the api container (same-origin backend).
-        VITE_API_URL: ${VITE_API_URL:-https://whatsplan.social}
+        # Empty = same origin: the client calls /api and /socket.io on the
+        # page's own origin, which the proxy routes to the api service.
+        VITE_API_URL: ${VITE_API_URL:-}
     container_name: whatsplan-web
-    ports:
-      # Host 8090 → container 8080 (the SSR Node server). 8080/3000/5000 are
-      # already taken on this VM, so the frontend is published on 8090.
-      - "8090:8080"
     depends_on:
       - api
     restart: unless-stopped
 
+  proxy:
+    image: nginx:1.27-alpine
+    container_name: whatsplan-proxy
+    ports:
+      # Loopback by default: put TLS (host nginx) in front, or use
+      # docker-compose.tls.yml. Set HTTP_BIND=0.0.0.0 only on a trusted LAN.
+      - "${HTTP_BIND:-127.0.0.1}:${HTTP_PORT:-8090}:8080"
+    volumes:
+      - ./deploy/nginx/proxy.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+
 volumes:
   wa-data:
+  wa-keys:

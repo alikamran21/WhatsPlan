@@ -6,6 +6,11 @@
 // You can pass additional config via defineConfig({ vite: { ... }, etc... }) if needed.
 import { defineConfig } from "@lovable.dev/vite-tanstack-config";
 
+// Dev only: the API (server/, port 4000) is served on the same origin as the
+// app, exactly like production behind nginx, so the session cookie and
+// Socket.IO work without CORS. Override the target with API_PROXY_TARGET.
+const apiTarget = process.env.API_PROXY_TARGET || "http://localhost:4000";
+
 export default defineConfig({
   tanstackStart: {
     // Redirect TanStack Start's bundled server entry to src/server.ts (our SSR error wrapper).
@@ -15,4 +20,13 @@ export default defineConfig({
   // Build a self-contained Node server (.output/server/index.mjs) instead of the
   // default Cloudflare Worker target, so it runs under `node` on the VM.
   nitro: { preset: "node-server" },
+  vite: {
+    server: {
+      port: 8080,
+      proxy: {
+        "/api": { target: apiTarget, changeOrigin: false },
+        "/socket.io": { target: apiTarget, ws: true, changeOrigin: false },
+      },
+    },
+  },
 });

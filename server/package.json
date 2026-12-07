@@ -1,23 +1,32 @@
 {
   "name": "whatsplan-server",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
-  "description": "WhatsPlan backend — WhatsApp listener + Groq classifier + REST/Socket.IO API",
+  "description": "WhatsPlan 2.0 API: accounts, WhatsApp bridge, classifier, planner, audit log (REST + Socket.IO)",
   "main": "src/index.js",
   "scripts": {
-    "start": "node src/index.js",
-    "dev": "node --watch src/index.js"
+    "start": "node --disable-warning=ExperimentalWarning src/index.js",
+    "dev": "node --disable-warning=ExperimentalWarning --watch src/index.js",
+    "test": "node --disable-warning=ExperimentalWarning --test --test-concurrency=1 \"test/**/*.test.js\"",
+    "test:coverage": "node --disable-warning=ExperimentalWarning --test --test-concurrency=1 --experimental-test-coverage --test-coverage-include=src/auth/** --test-coverage-include=src/http/** --test-coverage-include=src/audit.js --test-coverage-include=src/crypto.js --test-coverage-lines=70 \"test/**/*.test.js\""
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=22.13"
   },
   "dependencies": {
+    "archiver": "^8.0.0",
+    "argon2": "^0.45.2",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
+    "fs-extra": "^11.4.1",
     "qrcode": "^1.5.4",
     "socket.io": "^4.8.1",
-    "whatsapp-web.js": "^1.26.0"
+    "unzipper": "^0.12.5",
+    "whatsapp-web.js": "^1.34.7"
+  },
+  "devDependencies": {
+    "socket.io-client": "^4.8.4"
   }
 }

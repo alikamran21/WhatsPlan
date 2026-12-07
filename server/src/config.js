@@ -1,69 +1,114 @@
 import dotenv from "dotenv";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 dotenv.config();
 
-const corsRaw = (process.env.CORS_ORIGIN || "").trim();
+const SERVER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-export const config = {
-  port: Number(process.env.PORT || 4000),
+const list = (v) => String(v || "").split(",").map((s) => s.trim()).filter(Boolean);
+const bool = (v, dflt = false) => (v === undefined || v === "" ? dflt : String(v).toLowerCase() === "true");
+const num = (v, dflt) => (v === undefined || v === "" || !Number.isFinite(Number(v)) ? dflt : Number(v));
 
-  // `true` reflects the request origin (dev-friendly). In production set
-  // CORS_ORIGIN to your real frontend URL(s).
-  corsOrigin: corsRaw
-    ? corsRaw.split(",").map((s) => s.trim()).filter(Boolean)
-    : true,
+/**
+ * FR-21: raw message text is kept 24 h by default. The operator may shorten the
+ * window but cannot lengthen it beyond 72 h or switch it off (0 / invalid → 24).
+ */
+export function clampRetentionHours(raw) {
+  const n = Number(raw);
+  if (raw === undefined || raw === null || raw === "" || !Number.isFinite(n) || n <= 0) return 24;
+  return Math.min(72, Math.max(1, n));
+}
 
-  // AI classifier — Groq (free, fast, OpenAI-compatible HTTP API). The built-in
-  // heuristic runs when GROQ_API_KEY is blank or Groq errors.
-  // Key: https://console.groq.com
-  groq: {
-    apiKey: process.env.GROQ_API_KEY || "",
-    // 70b is much better at catching informal/typo'd tasks than 8b-instant.
-    model: process.env.GROQ_MODEL || "llama-3.3-70b-versatile",
-    enabled: !!process.env.GROQ_API_KEY,
-  },
+export const DEFAULT_MEETING_DOMAINS = [
+  "zoom.us",
+  "meet.google.com",
+  "teams.microsoft.com",
+  "teams.live.com",
+  "webex.com",
+  "whereby.com",
+];
 
-  watchChats: (process.env.WATCH_CHATS || "")
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean),
+export const DEV_ORIGINS = ["http://localhost:8080", "http://localhost:5173", "http://localhost:3000"];
 
-  // Watch 1-on-1 (direct) chats too, not just groups. Default on. When
-  // WATCH_CHATS is set, that list takes precedence and matches both kinds.
-  watchDms: String(process.env.WATCH_DMS ?? "true").toLowerCase() !== "false",
+/**
+ * Build the configuration from the environment. `overrides` (deep-merged one
+ * level) lets tests run the whole server against temp dirs and fakes.
+ */
+export function loadConfig(overrides = {}, env = process.env) {
+  const isProd = env.NODE_ENV === "production";
+  const dataDir = path.resolve(env.DATA_DIR || path.join(SERVER_ROOT, "data"));
+  const cors = list(env.CORS_ORIGIN);
 
-  classifyOwn: String(process.env.CLASSIFY_OWN || "").toLowerCase() === "true",
+  const base = {
+    isProd,
+    port: num(env.PORT, 4000),
+    // Behind nginx in Docker the proxy sits on a private network.
+    trustProxy: env.TRUST_PROXY !== undefined ? env.TRUST_PROXY : isProd ? "loopback, linklocal, uniquelocal" : false,
 
-  // Ban-safety: when true the backend will NEVER send a WhatsApp message
-  // (the API refuses), making the link purely read-only. Strongly recommended.
-  readOnly: String(process.env.READ_ONLY || "").toLowerCase() === "true",
+    // NFR-10: required list of allowed origins in production.
+    corsOrigins: cors.length ? cors : isProd ? [] : DEV_ORIGINS,
+    publicAppUrl: (env.PUBLIC_APP_URL || "").replace(/\/+$/, ""),
+    privacyVersion: env.PRIVACY_VERSION || "2026-12",
 
-  // Raw chat messages are deleted this many hours after they arrive (the AI
-  // has already extracted meetings/tasks/announcements by then, and those are
-  // kept). Set to 0 to disable auto-purge. Default: 24.
-  retentionHours:
-    process.env.RETENTION_HOURS === undefined || process.env.RETENTION_HOURS === ""
-      ? 24
-      : Number(process.env.RETENTION_HOURS),
+    dataDir,
+    dbFile: env.DB_FILE || path.join(dataDir, "whatsplan.db"),
+    // NFR-08: the key lives outside the data volume.
+    keyFile: path.resolve(env.WP_KEY_FILE || (isProd ? "/run/whatsplan-keys/data.key" : path.join(SERVER_ROOT, ".keys", "data.key"))),
+    dataKey: env.DATA_ENCRYPTION_KEY || "",
+    // Live (decrypted) Chromium profiles: never on the data volume.
+    waLiveDir: path.resolve(env.WA_LIVE_DIR || path.join(os.tmpdir(), "whatsplan-live")),
+    chromiumPath: env.PUPPETEER_EXECUTABLE_PATH || undefined,
 
-  // Email delivery for the OTP via Brevo (https://www.brevo.com) — HTTP API, no
-  // SMTP. EMAIL_FROM must be a verified Brevo sender. Leave BREVO_API_KEY blank
-  // and the code is logged + echoed back (devEcho) so it's testable with no setup.
-  email: {
-    apiKey: process.env.BREVO_API_KEY || "",
-    from: process.env.EMAIL_FROM || "WhatsPlan <noreply@example.com>",
-    enabled: !!process.env.BREVO_API_KEY,
-  },
+    groq: {
+      apiKey: env.GROQ_API_KEY || "",
+      model: env.GROQ_MODEL || "llama-3.3-70b-versatile",
+      timeoutMs: 10_000, // FR-14
+      dailyLimit: num(env.GROQ_DAILY_LIMIT, 14_400),
+    },
+    email: {
+      apiKey: env.BREVO_API_KEY || "",
+      from: env.EMAIL_FROM || "WhatsPlan <noreply@example.com>",
+      dailyLimit: num(env.BREVO_DAILY_LIMIT, 300),
+    },
+    otp: {
+      ttlMs: 10 * 60_000, // NFR-07
+      maxAttempts: 5,
+      maxPerHour: 5,
+      // Echo codes to the browser for local testing only — never in production.
+      devEcho: !isProd && bool(env.OTP_DEV_ECHO),
+    },
+    stepUpMs: 5 * 60_000, // FR-10
+    session: { idleMs: 24 * 3_600_000, absoluteMs: 14 * 86_400_000 }, // FR-03
+    lockout: { maxFailures: 5, lockMs: 15 * 60_000 }, // FR-02
+    password: { min: 12, max: 128, hibp: bool(env.HIBP_CHECK) }, // NFR-05
+    retentionHours: clampRetentionHours(env.RETENTION_HOURS),
+    auditRetentionDays: 180, // NFR-13
+    backupRetentionDays: 7, // NFR-17
+    backups: bool(env.BACKUPS, true),
+    sendLimitPerHour: 20, // NFR-25
+    adminEmails: list(env.ADMIN_EMAILS).map((e) => e.toLowerCase()),
+    classifyOwn: bool(env.CLASSIFY_OWN),
+    waIdleMs: 30 * 60_000,
+  };
 
-  // OTP that gates turning on AI reading for a chat.
-  otp: {
-    ttlMs: Number(process.env.OTP_TTL_MINUTES || 10) * 60 * 1000,
-    // How long a successful verification stays valid. After this, turning AI
-    // reading ON requires a fresh OTP again. Default 30 seconds.
-    windowMs: Number(process.env.VERIFY_WINDOW_SECONDS || 30) * 1000,
-    // Off by default (production-safe). Only echoes the OTP back to the client +
-    // console when OTP_DEV_ECHO=true is explicitly set — for local dev with no
-    // email provider. In production, leave it unset and configure BREVO_API_KEY.
-    devEcho: String(process.env.OTP_DEV_ECHO || "").toLowerCase() === "true",
-  },
-};
+  const merged = { ...base };
+  for (const [k, v] of Object.entries(overrides)) {
+    merged[k] = v && typeof v === "object" && !Array.isArray(v) && base[k] && typeof base[k] === "object"
+      ? { ...base[k], ...v }
+      : v;
+  }
+  merged.groq.enabled = !!merged.groq.apiKey;
+  merged.email.enabled = !!merged.email.apiKey;
+  return merged;
+}
+
+/** Problems that must stop a production start (NFR-10). */
+export function productionProblems(config) {
+  const out = [];
+  if (config.isProd && !config.corsOrigins.length) {
+    out.push("CORS_ORIGIN must list the allowed website origin(s) in production");
+  }
+  return out;
+}

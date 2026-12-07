@@ -1,52 +1,41 @@
-import http from "node:http";
-import express from "express";
-import cors from "cors";
-import { Server } from "socket.io";
-import { config } from "./config.js";
-import { createStore } from "./store/index.js";
-import { createSessionManager } from "./sessions.js";
-import { registerRoutes } from "./routes.js";
-import { startRetention } from "./retention.js";
+import { loadConfig, productionProblems } from "./config.js";
+import { createServer } from "./app.js";
 
-// whatsapp-web.js drives a headless browser; transient puppeteer errors
-// (e.g. "execution context destroyed" during a WhatsApp Web reload) must NOT
-// crash the whole backend. Log and keep running.
+// whatsapp-web.js drives headless browsers; a transient puppeteer error in one
+// account's browser must not take the whole API down (NFR-16).
 process.on("unhandledRejection", (e) => console.error("[unhandledRejection]", e?.message || e));
 process.on("uncaughtException", (e) => console.error("[uncaughtException]", e?.message || e));
 
-const app = express();
-app.use(cors({ origin: config.corsOrigin }));
-app.use(express.json());
+const config = loadConfig();
+const problems = productionProblems(config);
+if (problems.length) {
+  for (const p of problems) console.error(`[config] ${p}`);
+  process.exit(1);
+}
+if (config.isProd && !config.email.enabled) {
+  console.warn("[config] BREVO_API_KEY is not set: sign-up and verification codes cannot be emailed");
+}
 
-const store = await createStore();
-const server = http.createServer(app);
-const io = new Server(server, { cors: { origin: config.corsOrigin } });
+const srv = await createServer({ config });
+srv.jobs.start();
+await srv.listen(config.port);
 
-// Multi-tenant: each browser's session id → its own WhatsApp client + data.
-const sessions = createSessionManager(store, io);
+console.log(`\nWhatsPlan API → http://localhost:${config.port}`);
+console.log(`  Classifier:  ${config.groq.enabled ? `Groq (${config.groq.model}), keyword fallback` : "keyword (no GROQ_API_KEY)"}`);
+console.log(`  Email:       ${config.email.enabled ? "Brevo" : config.otp.devEcho ? "none — dev echo ON (codes returned to the browser)" : "none — codes cannot be delivered"}`);
+console.log(`  Storage:     SQLite at ${config.dbFile} (message text encrypted)`);
+console.log(`  Origins:     ${config.corsOrigins.join(", ")}`);
+console.log(`  Retention:   ${config.retentionHours} h for message text\n`);
 
-app.get("/health", (req, res) => res.json({ ok: true, sessions: sessions.sessions.size }));
-registerRoutes(app, sessions);
-
-io.on("connection", (socket) => {
-  const sid = socket.handshake.auth?.sid || socket.handshake.query?.sid;
-  const s = sessions.get(sid);
-  if (!s) {
-    // unknown/invalid session id — tell the client it's disconnected, don't leak anything
-    socket.emit("session", { status: "disconnected", qr: null, me: null, meName: null, readOnly: config.readOnly });
-    return;
-  }
-  socket.join(sid);                 // events for this session reach only its browser(s)
-  socket.emit("session", s.wa.getState());
-});
-
-// Auto-delete raw chat messages after RETENTION_HOURS — sweeps every session.
-startRetention(store, () => {});
-
-server.listen(config.port, () => {
-  console.log(`\nWhatsPlan backend → http://localhost:${config.port}  (multi-tenant: one WhatsApp per browser session)`);
-  console.log(`  Classifier: ${config.groq.enabled ? `Groq (${config.groq.model})` : "heuristic (no GROQ_API_KEY)"}`);
-  console.log(`  Email:      ${config.email.enabled ? "Brevo" : "console / devEcho (no BREVO_API_KEY)"}`);
-  console.log(`  Storage:    local file (data/store.json), namespaced per session`);
-  console.log(`\nEach browser links its own device via POST /api/session/start (sends X-WP-Session).\n`);
-});
+let stopping = false;
+async function stop(signal) {
+  if (stopping) return;
+  stopping = true;
+  console.log(`[server] ${signal} received, shutting down`);
+  const force = setTimeout(() => process.exit(1), 20_000);
+  force.unref();
+  try { await srv.close(); } catch (e) { console.error("[server] close failed:", e.message); }
+  process.exit(0);
+}
+process.on("SIGTERM", () => stop("SIGTERM"));
+process.on("SIGINT", () => stop("SIGINT"));

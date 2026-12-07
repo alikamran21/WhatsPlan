@@ -1,191 +1,132 @@
-<div align="center">
+# WhatsPlan 2.0
 
-<img src="https://img.shields.io/badge/WhatsPlan-Companion-25D366?style=for-the-badge&logo=whatsapp&logoColor=white" alt="WhatsPlan" height="36"/>
+**A security-focused assistant that turns the WhatsApp chats you choose into one planner.**
 
-# WhatsPlan
+Group chats move fast. A meeting link posted at 9:04 is forty messages deep by 9:20, and nobody
+scrolls back two hundred messages for Tuesday's holiday notice. WhatsPlan reads only the chats you
+switch on, picks out **meetings, tasks and announcements**, and gathers them in a single planner,
+with boards, reminders and a Pixel Cat companion.
 
-### Chat, plan, win the day.
-
-**WhatsPlan** listens to your WhatsApp group chats and quietly sorts the noise into **meetings, tasks, and announcements** — so the group keeps talking the way it always has, while the important stuff stops getting lost.
-
-<br/>
-
-[![React 19](https://img.shields.io/badge/React_19-20232A?style=flat-square&logo=react&logoColor=61DAFB)](https://react.dev)
-[![TanStack Start](https://img.shields.io/badge/TanStack_Start-FF4154?style=flat-square&logo=reactquery&logoColor=white)](https://tanstack.com/start)
-[![Node.js](https://img.shields.io/badge/Node.js-339933?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org)
-[![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-38B2AC?style=flat-square&logo=tailwind-css&logoColor=white)](https://tailwindcss.com)
-[![Groq](https://img.shields.io/badge/Groq-LLM-F55036?style=flat-square)](https://groq.com)
-[![Docker](https://img.shields.io/badge/Docker-2496ED?style=flat-square&logo=docker&logoColor=white)](https://www.docker.com)
-
-</div>
-
----
-
-## ⚡ The problem
-
-Group chats move fast.
-
-> A Zoom link sent at **9:04am** is buried under forty messages by **9:20**.
-> A task assigned mid-joke gets forgotten.
-> Nobody re-scrolls 200 messages to find a holiday notice from three days ago.
-
-WhatsPlan **reads, classifies, and surfaces** — turning a live chat into an organized planner.
+To do that it has to hold a live link to your WhatsApp account and see other people's messages.
+Version 2.0 is built around that risk. The requirements are in the WhatsPlan 2.0 SRS (CS325,
+Fall 2026); IDs like FR-09 or NFR-08 refer to it.
 
 ```
-💬 "standup on Zoom tmrw 9am — zoom.us/j/9284..."   →  📅 MEETING   · 9:00 AM · link extracted
-💬 "@sara can you finish API docs before EOD? 🙏"    →  ✅ TASK      · Assignee: Sara · Due: EOD
-💬 "office closed Friday public holiday 🏖️"          →  📢 NOTICE    · Friday · all-team
-💬 "lmaooo ok see you guys there"                    →  💬 chatter   · skipped
+"standup on Zoom tmrw 9am zoom.us/j/9284…"   →  MEETING  · tomorrow 09:00 · link (approved domain)
+"@sara can you finish the API docs by Friday" →  TASK     · Sara · due Friday
+"office closed Friday, public holiday"        →  NOTICE   · from "Ops team" · Ali
+"lmaooo ok see you there"                     →  chatter  · not stored as an item
 ```
 
----
+## Security model, in brief
 
-## 🔄 How it works
-
-```
-1. Link WhatsApp        → scan a QR (whatsapp-web.js), no password
-2. Flip a chat's AI on  → a per-chat toggle, gated by email OTP verification
-3. Messages flow in     → each is classified (Groq LLM, with a keyword fallback)
-4. The Planner fills up  → meetings / tasks / announcements, in real time
-```
-
-A chat is only read **after you opt it in** with the toggle — and turning that on requires a one-time **email verification code** (sent via Brevo). The verification stays valid for a short, configurable window, then re-prompts.
-
----
-
-## ✅ Features
-
-| | |
+| Area | What v2.0 does |
 |---|---|
-| 🤖 **AI message sorting** | Every message → meeting / task / announcement / chatter, with time, link, assignee & due-date extraction. Groq-powered, with a built-in heuristic fallback so it works with no key. |
-| 🔌 **Live WhatsApp** | Real device link via `whatsapp-web.js`. Read-only by default for account safety. Watches groups **and** 1-on-1 chats. |
-| 🔐 **Per-chat opt-in + email OTP** | Toggle AI reading per chat; enabling requires an emailed 6-digit code. User identity = your WhatsApp account; email lives on a DB-backed profile. |
-| 🗂️ **Planner** | Meetings, tasks, and announcements pulled from chats — editable, completable, pinnable. |
-| 📋 **Boards** | Kanban, Table, Roadmap, Calendar, Checklist, and Notes board types with drag-and-drop. |
-| 🎨 **8 themes** | All on WhatsApp's green palette — Classic, Dark, Neo-Brutalist, Claymorphism, Glassmorphism, Neon, Skeuomorphic, Paper & Ink. |
-| 🎮 **Gamification** | Streaks, badges, completion tracking, and an animated pixel-cat companion that roams the screen and reacts to you. |
-| ⚡ **Realtime** | Socket.IO pushes new messages and sorted items to the UI instantly. |
+| Accounts | Email + password accounts (Argon2id, 12–128 chars, breached-password list), email-verified, server-side sessions in an HttpOnly cookie, lockout after 5 failures, optional authenticator app (required for admins). |
+| Consent | Every chat starts with **AI reading off**. Turning it on needs a fresh step-up code (valid 5 minutes); turning it off takes effect within seconds. |
+| WhatsApp link | Linked Devices QR, delivered only to the session that asked for it. **Read-only by default**; sending needs a step-up and is capped at 20/hour. Unlink signs the device out and deletes its session files. |
+| Data at rest | SQLite; message text, chat previews, TOTP secrets, WhatsApp session archives and backups are AES-256-GCM encrypted. The key sits on a separate volume. |
+| Retention | Raw message text is deleted 24 h after it arrives (can be lowered, never switched off). Planner items stay. |
+| AI | Only opted-in chats go to Groq, and only text, time, sender display name and chat name (no phone numbers). The message is quoted data in a fixed prompt; replies must match a strict schema or the keyword classifier is used. Unknown meeting links are never clickable. |
+| Accountability | Append-only security log the user can read; JSON export; full account deletion; admin health view with no access to user content. |
+| Platform | Non-root containers, Chromium sandbox on, TLS 1.2+ with HSTS, CORS allowlist, secret scanning and tests in CI before every deploy. |
 
----
+The data inventory is in [docs/DATA-INVENTORY.md](docs/DATA-INVENTORY.md).
 
-## 🏗️ Architecture
-
-```
-┌─────────────────────────────┐         ┌──────────────────────────────────────┐
-│  Frontend  (web · :8080)    │         │  Backend  (api · :4000)               │
-│  React 19 · TanStack Start  │  REST   │  Express · Socket.IO                  │
-│  Tailwind · Framer Motion   │ ◄─────► │                                       │
-│                             │  WS     │  whatsapp-web.js  ─┐ (headless Chrome) │
-└─────────────────────────────┘         │  Groq / heuristic  ├─► classifier     │
-                                        │  Brevo  ───────────┘ (email OTP)       │
-                                        │  Store: local JSON file (data/)        │
-                                        └────────────────────────────────────────┘
-```
-
-| Layer | Tech |
-|---|---|
-| **Frontend** | React 19, TanStack Start (SSR), Vite, Tailwind CSS, Framer Motion |
-| **Backend** | Node.js (ESM), Express, Socket.IO |
-| **WhatsApp** | `whatsapp-web.js` (headless Chromium) |
-| **AI** | Groq (`llama-3.3-70b-versatile`), with a keyword/regex fallback |
-| **Email OTP** | Brevo over HTTP — no SMTP |
-| **Storage** | Local JSON file (`data/store.json`) |
-
----
-
-## 🚀 Getting started
-
-### Option A — Docker *(recommended)*
+## Quick start (Docker)
 
 ```bash
-git clone <this-repo-url> && cd WhatsPlan
-cp server/.env.example server/.env      # optional: add API keys (works without them)
-docker compose up --build
+git clone https://github.com/alikamran21/WhatsPlan.git && cd WhatsPlan
+docker compose up -d --build
 ```
 
-- App → **http://localhost:8080**
-- API → **http://localhost:4000**
+Open **http://localhost:8090**. That's the only published port, bound to 127.0.0.1.
 
-To link WhatsApp: open the app, scan the QR shown on the login screen (WhatsApp → **Settings → Linked devices → Link a device**).
+- **Without API keys** it still runs. Classification uses the keyword classifier, but email
+  codes can't be delivered, so for a local trial run the server outside Docker with
+  `OTP_DEV_ECHO=true` (below).
+- **For real use**, copy `server/.env.example` to `server/.env` and fill in `BREVO_API_KEY`,
+  `EMAIL_FROM`, `GROQ_API_KEY`, `CORS_ORIGIN`/`PUBLIC_APP_URL` (your https origin) and
+  `ADMIN_EMAILS`, then run `docker compose up -d`.
+- **Production with TLS:** put the host nginx in front (`deploy/nginx/host-tls.conf`), or let
+  the proxy container terminate TLS:
+  `WP_DOMAIN=example.org docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d --build`.
+  See [DOCKER.md](DOCKER.md).
 
-### Option B — Local (Node 20+)
+## Local development
+
+Requires Node **22.13+** (the API uses the built-in `node:sqlite`).
 
 ```bash
-# backend
-cd server && npm install && npm run dev     # → :4000  (downloads Chromium once)
+# API → http://localhost:4000
+cd server
+cp .env.example .env        # for local dev: NODE_ENV= (empty), OTP_DEV_ECHO=true, CORS_ORIGIN=
+npm install                 # PUPPETEER_SKIP_DOWNLOAD=true if you use a system Chromium
+npm run dev
+npm test                    # no network, no Chromium
 
-# frontend (new terminal, repo root)
-npm install && npm run dev                  # → :8080
+# Website → http://localhost:8080 (second terminal, repo root)
+npm install
+npm run dev                 # Vite proxies /api and /socket.io to :4000, so the app is same-origin
 ```
 
-> **Everything runs with zero API keys.** Without a Groq key it uses the heuristic classifier; without a Brevo key the OTP is printed to the server console. Add keys when you want the real thing.
+Linking WhatsApp locally needs Chromium: puppeteer downloads one on `npm install` unless you skip it
+and set `PUPPETEER_EXECUTABLE_PATH`. Every server variable is documented in
+[server/.env.example](server/.env.example) and [server/README.md](server/README.md).
 
----
-
-## ⚙️ Configuration
-
-All backend config lives in **`server/.env`** (git-ignored — safe for keys). Copy `server/.env.example` and fill in what you need:
-
-| Key | Purpose | Required? |
-|---|---|---|
-| `GROQ_API_KEY` | AI classifier — **Groq** (free, no billing — [console.groq.com](https://console.groq.com)) | Optional — falls back to heuristic |
-| `BREVO_API_KEY` | Email OTP delivery ([brevo.com](https://www.brevo.com)) | Optional — falls back to console code |
-| `EMAIL_FROM` | A **verified** Brevo sender | With email |
-| `WATCH_CHATS` / `WATCH_DMS` | Which chats to watch | Optional |
-| `READ_ONLY` | Never send WhatsApp messages (ban-safety) | Default `true` |
-
-The frontend only needs **`VITE_API_URL`** (in a root `.env.local`), which defaults to `http://localhost:4000`. **Never put secrets in frontend env** — anything `VITE_*` ships to the browser.
-
-See [`server/README.md`](server/README.md) for the full API and backend details.
-
----
-
-## 🧪 Testing the AI sorter
-
-Run any text through the classifier without a live chat:
-
-```bash
-curl -X POST http://localhost:4000/api/classify \
-  -H "content-type: application/json" \
-  -d '{"text":"standup tomorrow 9am zoom.us/j/123"}'
-```
-
----
-
-## 📁 Project structure
+## Architecture (4+1 summary)
 
 ```
-WhatsPlan/
-├── src/                         # Frontend (TanStack Start)
-│   ├── components/WhatsPlanApp.tsx   ← the whole app shell
-│   ├── lib/api.ts                    ← backend client + React hooks
-│   └── routes/                       ← SSR routes
-├── server/                      # Backend
-│   └── src/
-│       ├── whatsapp/client.js        ← device link + message pipeline
-│       ├── ai/classifier.js          ← Groq + heuristic
-│       ├── verify.js · users.js      ← email OTP + user profiles
-│       ├── email.js                  ← Brevo
-│       ├── store/                    ← local JSON file
-│       └── routes.js                 ← REST API
-└── docker-compose.yml
+ browser / Chrome extension
+        │ HTTPS (TLS 1.2+, HSTS)
+ ┌──────▼──────┐      host nginx (or the proxy container with docker-compose.tls.yml)
+ │    proxy    │  nginx: /api + /socket.io → api,  everything else → web   (127.0.0.1:8090)
+ └──┬───────┬──┘
+    │       │
+┌───▼───┐ ┌─▼──────────────────────────────────────────────────────────┐
+│  web  │ │ api  Express + Socket.IO, Node 22, non-root                 │
+│ SSR   │ │  auth & access ─ sessions, TOTP, step-up, lockout, origin  │
+└───────┘ │  planner / boards / reminders / audit (SQLite, encrypted)  │
+          │  WhatsApp bridge ─ one sandboxed Chromium per linked account│──► WhatsApp Web
+          │  classifier ─ Groq → strict schema → keyword fallback       │──► Groq
+          │  email adapter                                              │──► Brevo
+          │  jobs ─ hourly purge, daily audit expiry + encrypted backup │
+          └─────────────────────────────────────────────────────────────┘
+             volumes: wa-data (/app/data)   wa-keys (/run/whatsplan-keys, separate)
 ```
 
----
+- **Use case view:** 10 use cases (UC-01 to UC-10): create an account, sign in, link WhatsApp,
+  turn on AI reading, review planner items, organise boards, export or delete data, manage
+  sessions, monitor health, get a reminder.
+- **Logical view:** every record belongs to one account and every query is scoped to it (NFR-09).
+- **Process view:** classification runs per message, re-checking the chat's AI switch right
+  before each AI call.
+- **Development view:** `src/` (web), `server/src/{auth,http,data,ai,whatsapp}`, and
+  `extension/` (MV3 popup with its own sign-in).
+- **Physical view:** one Ubuntu VM with Docker; only the proxy is reachable, behind TLS.
 
-## ⚠️ Known limitations
+## Repository
 
-| Limitation | Notes |
+| Path | What |
 |---|---|
-| **AI accuracy without a key** | The heuristic fallback is keyword-based and misses edge cases. A free Groq key unlocks context-aware sorting. |
-| **Email senders** | Free email providers require a **verified sender**; a no-name address needs a verified neutral inbox or your own domain. |
-| **Call history** | The Calls tab is a placeholder — WhatsApp Web doesn't expose call logs. |
-| **Account safety** | This automates a personal WhatsApp account. `READ_ONLY=true` (default) keeps the link read-only. |
+| `src/` | Website (React 19, TanStack Start, Tailwind v4). One Nothing-style visual design: [docs/design/DESIGN.md](docs/design/DESIGN.md) |
+| `server/` | API ([server/README.md](server/README.md)) and its tests |
+| `extension/` | Chrome extension (MV3): planner popup with its own sign-in and revocable token |
+| `deploy/` | nginx configs, Chromium seccomp profile, v2.0 volume migration, backup decrypt tool |
+| `docs/API.md` | HTTP + Socket.IO contract |
+| `docs/OPERATIONS.md` | Monitoring, backups and restore drill, keys, admins, load and usability tests |
+| `docs/DATA-INVENTORY.md` | What is stored, where, for how long, and who sees it |
+| `docs/CHANGE-LOG.md` | Requirement change requests (SRS 8.3) |
+| `.github/workflows/ci.yml` | Secret scan, tests with a coverage gate, build, then deploy |
 
----
+## Scope
 
-<div align="center">
+Out of scope for v2.0 (SRS 1.3): bulk or marketing messages, a native mobile app, other messengers,
+call history (WhatsApp Web doesn't expose it, so the prototype's Calls tab is gone), the paid
+WhatsApp Business Platform, and training AI models on user data.
 
-**WhatsPlan** · MIT License · *The group chat stays. The chaos doesn't.*
+WhatsPlan connects through WhatsApp Web as an ordinary linked device. That is unofficial access
+(SRS constraint C-1), which is why the link is read-only by default and never sends in bulk.
 
-</div>
+History: [PROJECT.md](PROJECT.md). Built by Fatima Rehman and Ali Kamran. The hackathon prototype
+placed 4th at the KrackedDevs Vibeathon (June 2026).

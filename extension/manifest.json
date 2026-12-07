@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "WhatsPlan",
-  "version": "1.0.0",
-  "description": "Your WhatsPlan planner — meetings, tasks & announcements auto-sorted from your WhatsApp chats.",
+  "version": "2.0.0",
+  "description": "Your WhatsPlan planner at a glance: meetings, tasks and announcements from the WhatsApp chats you chose.",
   "action": {
     "default_popup": "popup.html",
     "default_title": "WhatsPlan",
@@ -17,18 +17,6 @@
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   },
-  "permissions": ["storage", "tabs", "scripting"],
-  "host_permissions": ["http://*/*", "https://*/*"],
-  "content_scripts": [
-    {
-      "matches": [
-        "https://whatsplan.social/*",
-        "https://*.whatsplan.social/*",
-        "http://localhost/*",
-        "http://127.0.0.1/*"
-      ],
-      "js": ["content.js"],
-      "run_at": "document_idle"
-    }
-  ]
+  "permissions": ["storage"],
+  "host_permissions": ["https://whatsplan.social/*"]
 }

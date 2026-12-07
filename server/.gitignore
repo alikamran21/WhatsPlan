@@ -1,6 +1,10 @@
 node_modules/
 .env
-data/
+# Runtime data (SQLite, encrypted WhatsApp sessions, backups). Anchored so
+# it does not swallow src/data/.
+/data/
+# Local data-encryption key (NFR-08): never commit, never ship in an image.
+/.keys/
 *.log
 # Firebase Admin service-account key — NEVER commit this
 serviceAccount.json

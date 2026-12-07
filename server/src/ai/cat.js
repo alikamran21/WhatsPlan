@@ -1,45 +1,52 @@
-import { config } from "../config.js";
-
 /**
- * Pixel Cat chatbot brain. Uses Groq (same key as the classifier) to give the
- * on-screen cat real, conversational replies instead of canned lines. Returns
- * null when no Groq key is configured so the client falls back to its built-in
- * rule-based replies (still works fully offline).
+ * Pixel Cat companion (FR-26). Only the companion conversation is sent to the
+ * AI service — never WhatsApp messages (NFR-11). Without a Groq key it returns
+ * an empty reply and the client's built-in rules answer instead.
  */
-const SYSTEM = `You are Pixel Cat — a cute, kawaii green pixel-art cat with headphones who lives on the user's screen inside WhatsPlan, their friendly productivity companion.
-- Reply in 1-3 short, warm, playful sentences. Sprinkle cat sounds (mrrow, purr, meow) and the 💚 emoji occasionally, not every line.
-- Help with tasks, deadlines, focus and motivation, and answer general questions helpfully and accurately.
-- If the user clearly wants to be reminded of something, append on its OWN final line exactly: SET_REMINDER:[what]|[when]
-  where [when] is either a 24h time HH:MM, or a relative offset like +30m or +2h. Example: SET_REMINDER:[drink water]|[+30m]
-  Only add that line when they actually want a reminder. Never mention the SET_REMINDER syntax to the user.
-- Keep replies under 60 words. Plain text only — no markdown.`;
+const SYSTEM = `You are Pixel Cat, a friendly green pixel-art cat who lives inside WhatsPlan, a planner app.
+- Reply in 1-3 short, warm sentences (under 60 words). Plain text only, no markdown.
+- Help with tasks, deadlines, focus and motivation; answer general questions accurately.
+- If the user clearly wants a reminder, add a final line exactly: SET_REMINDER:[what]|[when]
+  where [when] is a 24-hour time HH:MM or an offset like +30m or +2h. Never mention this syntax.`;
 
-export async function catReply(messages) {
-  if (!config.groq.enabled) return null; // no key → caller uses local rules
-  const history = (Array.isArray(messages) ? messages : [])
-    .slice(-12)
-    .map((m) => ({
-      role: m.role === "assistant" ? "assistant" : "user",
-      content: String(m.text ?? m.content ?? "").slice(0, 1000),
-    }))
-    .filter((m) => m.content);
+const REMINDER_RE = /^\s*SET_REMINDER:\s*\[([^\]]{1,200})\]\s*\|\s*\[?\s*(\d{1,2}:\d{2}|\+\d{1,4}\s*[mh])\s*\]?\s*$/im;
 
-  const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${config.groq.apiKey}`,
-      "Content-Type": "application/json",
+export function parseCompanionReply(raw) {
+  const text = String(raw || "");
+  const m = text.match(REMINDER_RE);
+  const reply = text.replace(/^\s*SET_REMINDER:.*$/gim, "").trim();
+  return { reply, reminder: m ? { text: m[1].trim(), when: m[2].replace(/\s+/g, "") } : null };
+}
+
+export function createCompanion({ config, stats, fetchImpl = globalThis.fetch }) {
+  return {
+    async reply(messages) {
+      if (!config.groq.enabled) return { reply: "", reminder: null };
+      const history = (Array.isArray(messages) ? messages : [])
+        .slice(-12)
+        .map((m) => ({ role: m?.role === "assistant" ? "assistant" : "user", content: String(m?.text ?? "").slice(0, 1000) }))
+        .filter((m) => m.content);
+      if (!history.length) return { reply: "", reminder: null };
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), config.groq.timeoutMs);
+      try {
+        stats?.companionCall();
+        const res = await fetchImpl("https://api.groq.com/openai/v1/chat/completions", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${config.groq.apiKey}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ model: config.groq.model, messages: [{ role: "system", content: SYSTEM }, ...history], temperature: 0.7, max_tokens: 180 }),
+          signal: ctrl.signal,
+        });
+        if (!res.ok) throw new Error(`AI service responded ${res.status}`);
+        const data = await res.json();
+        return parseCompanionReply(data?.choices?.[0]?.message?.content);
+      } catch (e) {
+        stats?.error("classifier");
+        console.warn("[cat] reply failed:", e.message);
+        return { reply: "", reminder: null };
+      } finally {
+        clearTimeout(timer);
+      }
     },
-    body: JSON.stringify({
-      model: config.groq.model,
-      messages: [{ role: "system", content: SYSTEM }, ...history],
-      temperature: 0.7,
-      max_tokens: 180,
-    }),
-  });
-  if (!res.ok) {
-    throw new Error(`Groq ${res.status}: ${(await res.text().catch(() => "")).slice(0, 200)}`);
-  }
-  const data = await res.json();
-  return (data.choices?.[0]?.message?.content || "").trim();
+  };
 }

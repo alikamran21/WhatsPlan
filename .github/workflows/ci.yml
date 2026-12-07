@@ -1,0 +1,114 @@
+name: CI and deploy
+
+# Every push and pull request: secret scan (NFR-12), server tests with the
+# 70 % coverage gate on the security modules (NFR-21) and a production build of
+# the website. A push to main deploys ONLY after all three pass.
+#
+# Make these three checks "required" in the branch protection rule for main
+# (docs/BRANCH-PROTECTION.md) so a failing test also blocks merging.
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  secret-scan:
+    name: Secret scan (gitleaks, full history)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the whole history, not just the last commit
+      - name: gitleaks
+        run: |
+          docker run --rm -v "$PWD:/repo" -w /repo zricethezav/gitleaks:v8.30.1 \
+            git /repo --redact --verbose --exit-code 1
+
+  server-tests:
+    name: Server tests + coverage gate
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    env:
+      PUPPETEER_SKIP_DOWNLOAD: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22 # ≥ 22.13 for node:sqlite
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run test:coverage
+
+  web-build:
+    name: Website build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+
+  deploy:
+    name: Deploy to VM
+    needs: [secret-scan, server-tests, web-build]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    # Secrets (same VM as before):
+    #   SERVER_HOST, SERVER_USER (passwordless sudo), SERVER_SSH_KEY
+    # The repo is private, so the VM fetches with this run's short-lived
+    # GITHUB_TOKEN (read-only, expires with the run); nothing is stored on it.
+    steps:
+      - name: Deploy via SSH
+        uses: appleboy/ssh-action@v1.0.3
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          envs: GH_TOKEN
+          # A cold rebuild (the api image reinstalls Chromium) can take ~10 min.
+          command_timeout: 25m
+          script: |
+            set -e
+            APP_DIR="$HOME/WhatsPlan"
+            REPO="https://x-access-token:${GH_TOKEN}@github.com/alikamran21/WhatsPlan.git"
+
+            if [ ! -d "$APP_DIR/.git" ]; then
+              git clone "$REPO" "$APP_DIR"
+            fi
+            cd "$APP_DIR"
+            git config --global --add safe.directory "$APP_DIR" || true
+
+            # Match origin/main exactly. server/.env is untracked, so it survives
+            # the reset and is still loaded by docker-compose.yml.
+            git fetch "$REPO" main
+            git reset --hard FETCH_HEAD
+
+            # Build BEFORE touching anything, so a failed build leaves the running site up.
+            sudo docker compose build
+
+            # One-time v2.0 volume migration (idempotent): hand the data volume
+            # to the non-root container user and remove the prototype's
+            # unencrypted store and WhatsApp sessions (PA-03, PA-08).
+            sudo bash deploy/migrate-v2.sh
+
+            sudo docker compose up -d --remove-orphans
+            sudo docker image prune -f

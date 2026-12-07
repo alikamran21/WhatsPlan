@@ -1,153 +1,99 @@
-# WhatsPlan — Backend
+# WhatsPlan API (version 2.0)
 
-The "Listener + Classifier + API" service behind the WhatsPlan frontend.
+Node.js + Express + Socket.IO back end for WhatsPlan. It links each account's
+WhatsApp through the Linked Devices QR flow (whatsapp-web.js), classifies
+messages from the chats a user has opted in, and serves the planner, boards,
+security log and admin view. The full HTTP/Socket contract is in
+[`docs/API.md`](../docs/API.md); requirement IDs (FR-xx, NFR-xx) refer to the
+WhatsPlan 2.0 SRS.
 
-```
-WhatsApp group  ──▶  whatsapp-web.js (listener)
-                          │  every message
-                          ▼
-                     Groq classifier  ──▶ meeting | task | announcement | chatter
-                          │
-                          ▼
-                   Store (local JSON file)
-                          │
-              REST + Socket.IO  ──▶  React frontend
-```
-
-## Stack
-
-| Component   | Tech                                    |
-| ----------- | --------------------------------------- |
-| Listener    | `whatsapp-web.js` (headless Chromium)   |
-| Classifier  | Groq (`llama-3.3-70b-versatile`), heuristic fallback |
-| Storage     | Local JSON file (`data/store.json`)     |
-| Email OTP   | Brevo (HTTP API)                        |
-| API         | Express (REST) + Socket.IO (realtime)   |
-| Runtime     | Node.js ≥ 18 (ESM)                      |
-
-The Groq key is **optional** — without it the server runs a built-in heuristic
-classifier, so you can develop end-to-end before signing up for anything.
-
-## Setup
+## Run it
 
 ```bash
 cd server
-npm install            # downloads Chromium for whatsapp-web.js (~one-time)
-cp .env.example .env   # then edit as needed (all keys optional)
-npm run dev            # or: npm start
+cp .env.example .env          # then edit; see "Configuration"
+npm install                   # PUPPETEER_SKIP_DOWNLOAD=true if you use a system Chromium
+npm run dev                   # or: npm start
+npm test                      # 49 tests, no network, no Chromium
+npm run test:coverage         # fails under 70 % lines on the security modules (NFR-21)
 ```
 
-Then link a device:
+Requires **Node 22.13+** (uses the built-in `node:sqlite`). For local
+development with no email provider, set `OTP_DEV_ECHO=true` and leave
+`NODE_ENV` unset: sign-up and verification codes are returned in the API
+response instead of being emailed.
 
-1. `POST http://localhost:4000/api/session/start`
-2. Open the QR: `GET http://localhost:4000/api/session/qr` (returns a data-URL
-   image) — or just listen for the `qr` Socket.IO event.
-3. WhatsApp → **Settings → Linked devices → Link a device** → scan it.
-4. Status moves `qr → authenticated → ready`. Messages in watched groups now flow in.
+## What changed from the hackathon prototype
 
-### Enabling Groq (smarter sorting)
+| Prototype | 2.0 |
+|---|---|
+| Random id in `localStorage` (`X-WP-Session`) | Email + password accounts (Argon2id), email-verified, server-side sessions in an HttpOnly cookie, 5-failure lockout, optional TOTP (required for admins) |
+| OTP from `Math.random()`, stored in plain text | `crypto.randomInt`, scrypt-hashed, 10 min, 5 tries, 5 requests/hour |
+| One JSON file | SQLite (WAL, `synchronous=FULL`), every query scoped by account; message text, chat previews and TOTP secrets AES-256-GCM encrypted |
+| Plain LocalAuth folder on the volume | RemoteAuth with an encrypted archive store; the live profile only exists in `WA_LIVE_DIR` while running |
+| Sending allowed unless `READ_ONLY=true` | Read-only per link by default; turning it off needs a step-up; max 20 sends/hour |
+| `--no-sandbox` Chromium | Sandbox on (run as non-root — see the Dockerfile) |
+| Server-wide `WATCH_CHATS` | Per-chat AI reading switch, off by default, step-up to turn on |
+| Loose JSON parsing of the model reply | Message passed as quoted data in a fixed prompt; strict schema; 10 s timeout; keyword fallback |
+| Purge could be disabled (`RETENTION_HOURS=0`) | 24 h default, max 72 h, cannot be turned off |
+| No audit, export or deletion | Append-only audit log (180 days), JSON export, full account deletion, admin health view |
+| `CORS_ORIGIN` empty = any origin | Allowlist required in production; Origin check on writes; unknown fields → 400 |
 
-Get a free key at <https://console.groq.com> → API Keys, then set `GROQ_API_KEY`
-in `.env` and restart. Until then the heuristic (keyword) classifier runs.
+## Layout
 
-## API
-
-### Session
-| Method | Path                    | Purpose                              |
-| ------ | ----------------------- | ------------------------------------ |
-| GET    | `/api/session`          | `{ status, qr, me }`                 |
-| GET    | `/api/session/qr`       | `{ qr, status }` (qr = data-URL png) |
-| POST   | `/api/session/start`    | Boot the WhatsApp client             |
-| POST   | `/api/session/logout`   | Unlink the device                    |
-
-`status` ∈ `disconnected | initializing | qr | authenticated | ready`.
-
-### Chats & messages
-| Method | Path                          | Purpose                       |
-| ------ | ----------------------------- | ----------------------------- |
-| GET    | `/api/chats`                  | Watched chats, newest first (each carries `aiEnabled`) |
-| PATCH  | `/api/chats/:id`              | `{ aiEnabled }` — toggle AI reading for one chat. Turning it **on** needs a verified email (403 `VERIFY_REQUIRED` otherwise) and backfills the planner from recent history. |
-| GET    | `/api/chats/:id/messages`     | Messages for a chat           |
-| POST   | `/api/chats/:id/messages`     | Send `{ text }` to a chat     |
-
-**AI reading is per-chat opt-in.** A message is only classified into a
-meeting/task/announcement when its chat has `aiEnabled: true`. Flip it from the
-toggle on each chat row in the UI.
-
-**Test the sorter** — `POST /api/classify { text }` runs any text through the
-classifier and files the result, so you can try the AI without WhatsApp.
-
-### User profile
-The user is the linked WhatsApp account. Their email lives in the `users`
-collection so the OTP knows where to send the code — no need to retype it.
-
-| Method | Path          | Purpose                                            |
-| ------ | ------------- | -------------------------------------------------- |
-| GET    | `/api/user`   | `{ id, wid, name, email, verified, verifiedAt }`   |
-| PUT    | `/api/user`   | `{ email }` → set/replace the user's email (changing it clears prior verification) |
-
-### Email verification (gates AI reading)
-| Method | Path                    | Purpose                                          |
-| ------ | ----------------------- | ------------------------------------------------ |
-| GET    | `/api/verify`           | `{ verified, email, verifiedAt }` for the current user |
-| POST   | `/api/verify/request`   | sends a 6-digit code to the user's stored email. Optional `{ email }` sets it first. Returns `{ ok, sent, email, devCode? }` (`devCode` only when `BREVO_API_KEY` is unset). |
-| POST   | `/api/verify/confirm`   | `{ code }` → verifies the user and unlocks AI reading |
-
-Email is delivered via **[Brevo](https://www.brevo.com)** (HTTP API, no SMTP).
-Set `BREVO_API_KEY` and a verified `EMAIL_FROM` sender in `.env`. Brevo's free
-tier delivers to any recipient with just a verified sender (no domain). Leave
-`BREVO_API_KEY` blank and the code is logged to the console and echoed in the
-response so you can test with zero setup.
-
-### Derived items
-`:col` ∈ `meetings | tasks | announcements`
-
-| Method | Path               | Purpose                |
-| ------ | ------------------ | ---------------------- |
-| GET    | `/api/:col`        | List items, newest first |
-| PATCH  | `/api/:col/:id`    | Update (e.g. mark task done, pin announcement, fill in a meeting time) |
-| DELETE | `/api/:col/:id`    | Remove                 |
-
-### Boards (optional cloud sync)
-`GET /api/boards`, `PUT /api/boards/:id`, `DELETE /api/boards/:id`.
-
-## Realtime (Socket.IO)
-
-Connect to the same origin. Events the server emits:
-
-| Event     | Payload                          |
-| --------- | -------------------------------- |
-| `session` | `{ status, qr, me }` (on connect)|
-| `status`  | `{ status, qr, me }`             |
-| `qr`      | data-URL png string              |
-| `message` | new message record               |
-| `item`    | `{ type, item }` — a new meeting/task/announcement |
-
-## Data shapes
-
-```jsonc
-// message
-{ "id", "chatId", "chatName", "isGroup", "from", "fromName", "body", "timestamp", "fromMe" }
-
-// meeting
-{ "id", "chatId", "chatName", "messageId", "author", "title", "datetime",
-  "link", "location", "incomplete", "sourceText", "confidence", "createdAt" }
-
-// task
-{ "id", "chatId", "chatName", "messageId", "author", "description", "assignee",
-  "due", "priority", "done", "incomplete", "sourceText", "confidence", "createdAt" }
-
-// announcement
-{ "id", "chatId", "chatName", "messageId", "author", "text", "pinned",
-  "sourceText", "confidence", "createdAt" }
+```
+src/
+  index.js            boot, config checks, graceful shutdown
+  app.js              wires everything (used by tests too)
+  config.js           env → config (retention clamp, defaults)
+  clock.js            injectable time (tests)
+  crypto.js           AES-256-GCM, key loading, tokens
+  audit.js            append-only audit log (FR-24)
+  stats.js            counters for the admin health view (FR-27)
+  email.js            Brevo + email templates
+  jobs.js             retention, audit expiry, backups, reminders, idle WhatsApp eviction
+  realtime.js         Socket.IO auth + per-account rooms
+  auth/               passwords, one-time codes, TOTP, sessions, accounts
+  http/               errors, middleware (origin, auth, step-up, allowlists), routes/
+  data/               SQLite schema, planner items, boards, preferences, reminders, meeting domains
+  ai/                 Groq classifier, keyword classifier, Pixel Cat companion
+  whatsapp/           per-account service, manager, ingest pipeline, encrypted session store
+test/                 node:test suites (fake clock, fake mailer, fake Groq, fake WhatsApp)
 ```
 
-## Notes & roadblocks
+## Configuration
 
-- **Account safety** — this automates a *personal* WhatsApp account. Don't send
-  bulk/auto-replies; WhatsApp may flag the number. The classifier only *reads*.
-- **Vague messages** — meetings/tasks missing a time are stored with
-  `incomplete: true` so the frontend can surface them as "drafts" to complete.
-- `WATCH_CHATS` (in `.env`) limits which chats are processed (groups **and**
-  1-on-1). Blank = all. `WATCH_DMS=false` restricts the default to groups only.
-- `data/` holds the WhatsApp auth session + the local store — it's git-ignored.
+See [`.env.example`](.env.example) for every variable. The important ones:
+
+| Variable | Default | Notes |
+|---|---|---|
+| `NODE_ENV` | — | `production` = Secure cookies, `CORS_ORIGIN` required, dev echo disabled |
+| `CORS_ORIGIN` | dev: localhost:8080/5173/3000 | comma-separated website origins |
+| `PUBLIC_APP_URL` | first `CORS_ORIGIN` | base for shared-board links |
+| `DATA_DIR` | `server/data` | SQLite, encrypted session archives, backups |
+| `WP_KEY_FILE` / `DATA_ENCRYPTION_KEY` | `/run/whatsplan-keys/data.key` (prod) | must be outside `DATA_DIR`; auto-created |
+| `WA_LIVE_DIR` | `<tmp>/whatsplan-live` | decrypted Chromium profiles while running; not the data volume |
+| `RETENTION_HOURS` | 24 | clamped to 1–72 |
+| `ADMIN_EMAILS` | — | admin accounts (TOTP required) |
+| `GROQ_API_KEY`, `GROQ_MODEL` | —, llama-3.3-70b-versatile | blank = keyword classifier |
+| `BREVO_API_KEY`, `EMAIL_FROM` | — | codes and security notices |
+| `HIBP_CHECK` | false | k-anonymity breached-password check |
+| `PRIVACY_VERSION` | 2026-12 | bump to require re-acceptance before linking |
+| `TZ` | system | timezone for resolving "tomorrow 5pm" in the keyword classifier |
+
+## WhatsApp link lifecycle
+
+- `POST /api/whatsapp/link` starts a headless Chromium for the account. The
+  QR code is pushed only to the browser session that asked for it.
+- After the scan, RemoteAuth archives the profile (first save after ~60 s,
+  then every 5 min) through `EncryptedSessionStore` into
+  `DATA_DIR/wa-sessions/RemoteAuth-<id>.zip.enc`.
+- Services are started **lazily**: after a server restart, an account's link
+  is restored from the encrypted archive (no new scan) the first time its
+  browser connects or calls `GET /api/whatsapp`. Accounts with no open socket
+  for 30 minutes have their browser shut down (the link stays).
+- Unlinking signs the device out, then always deletes the archive, the live
+  profile, chats and messages. If WhatsApp can't be reached the response says
+  `phoneCleanup: true` and the user is asked to remove the device on the phone.
+- Note: a link that is less than ~60 s old has not been archived yet; if the
+  server restarts in that window the user has to scan again.
