@@ -325,6 +325,7 @@ test("FR-07: unlinking signs the device out and deletes session files, chats and
 });
 
 test("NFR-16: an idle link is shut down without unlinking and restored without a new scan", async () => {
+  t.config.waIdleMs = 30 * 60_000; // opt-in setting (default keeps links connected)
   const u = await signUp(t, email("idle"));
   await linkWhatsApp(t, u);
   const first = FakeWhatsApp.forUser(u.user.id);

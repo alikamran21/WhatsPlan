@@ -63,10 +63,10 @@ export function memberRoutes({ kit, accounts, manager, ingest, planner, domains,
     const cached = ingest.messages(req.user.id, chat.id);
     if (cached.length) {
       res.json(cached);
-      manager.refreshMessages(req.user.id, chat.id).catch(() => {});
+      manager.refreshMessages(req.user.id, chat.id).catch((e) => console.warn("[wa] history load failed:", e.message));
       return;
     }
-    await manager.refreshMessages(req.user.id, chat.id).catch(() => {});
+    await manager.refreshMessages(req.user.id, chat.id).catch((e) => console.warn("[wa] history load failed:", e.message));
     res.json(ingest.messages(req.user.id, chat.id));
   }));
 

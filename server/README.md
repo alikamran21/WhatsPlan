@@ -74,6 +74,8 @@ See [`.env.example`](.env.example) for every variable. The important ones:
 | `WP_KEY_FILE` / `DATA_ENCRYPTION_KEY` | `/run/whatsplan-keys/data.key` (prod) | must be outside `DATA_DIR`; auto-created |
 | `WA_LIVE_DIR` | `<tmp>/whatsplan-live` | decrypted Chromium profiles while running; not the data volume |
 | `RETENTION_HOURS` | 24 | clamped to 1–72 |
+| `WA_IDLE_MINUTES` | 0 | 0 = keep linked accounts connected (planner keeps collecting); >0 frees memory after that many idle minutes |
+| `WA_RESTORE_ON_BOOT` | true | reconnect stored links when the server starts |
 | `ADMIN_EMAILS` | — | admin accounts (TOTP required) |
 | `GROQ_API_KEY`, `GROQ_MODEL` | —, openai/gpt-oss-20b | blank = keyword classifier |
 | `BREVO_API_KEY`, `EMAIL_FROM` | — | codes and security notices |

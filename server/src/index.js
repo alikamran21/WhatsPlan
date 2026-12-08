@@ -20,6 +20,11 @@ if (config.isProd && !config.email.enabled) {
 const srv = await createServer({ config });
 srv.jobs.start();
 await srv.listen(config.port);
+if (config.waRestoreOnBoot) {
+  srv.deps.manager.restoreAll()
+    .then((n) => n && console.log(`[wa] restoring ${n} linked account(s) after start-up`))
+    .catch((e) => console.warn("[wa] start-up restore failed:", e.message));
+}
 
 console.log(`\nWhatsPlan API → http://localhost:${config.port}`);
 console.log(`  Classifier:  ${config.groq.enabled ? `Groq (${config.groq.model}), keyword fallback` : "keyword (no GROQ_API_KEY)"}`);

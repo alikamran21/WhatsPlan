@@ -48,10 +48,12 @@ export function readChatsInPage() {
       let title = "";
       try { title = c.formattedTitle || ""; } catch { /* getter can throw */ }
       let last = "";
+      let lastMentions = [];
       try {
         const m = c.msgs && c.msgs.last && c.msgs.last();
         // media "body" can be a base64 thumbnail: only take real text
         if (m) last = m.type === "chat" ? String(m.body || "") : typeof m.caption === "string" ? m.caption : "";
+        if (m && last) lastMentions = (m.mentionedJidList || []).map((w) => (w && (w._serialized || String(w))) || "").filter(Boolean);
       } catch { /* no last message */ }
       out.push({
         id,
@@ -60,6 +62,7 @@ export function readChatsInPage() {
         t: Number(c.t || 0),
         unread: Number(c.unreadCount || 0),
         last,
+        lastMentions,
       });
     } catch { /* skip the one chat WhatsApp Web cannot describe */ }
   }
@@ -72,16 +75,33 @@ export function readChatsInPage() {
  * getMessageModel(), and one chat or message it cannot serialise emptied the
  * whole thread. Media without a caption has no text and is left out.
  */
-export async function readMessagesInPage(chatId, limit) {
+export async function readMessagesInPage(chatId, limit, sinceSec = 0) {
   const chat = window.require("WAWebCollections").Chat.get(chatId);
   if (!chat) return { messages: [], inMemory: 0, loadError: "chat not found" };
   const keep = (m) => { try { return Boolean(m) && !m.isNotification; } catch { return false; } };
+  // Message fields are read defensively: depending on the WhatsApp Web build
+  // a value is a plain property, a model attribute or only in serialize().
+  const pick = (m, key) => {
+    const tries = [() => m[key], () => m.get && m.get(key), () => m.attributes && m.attributes[key], () => m.serialize()[key]];
+    for (const f of tries) { try { const v = f(); if (v !== undefined && v !== null) return v; } catch { /* next */ } }
+    return undefined;
+  };
+  const tsOf = (m) => Number(pick(m, "t")) || 0;
+  const idOf = (m) => {
+    const k = pick(m, "id");
+    if (!k) return "";
+    if (typeof k === "string") return k;
+    try { return String(k._serialized || (typeof k.toString === "function" ? k.toString() : "")); } catch { return ""; }
+  };
   let msgs = chat.msgs.getModelsArray().filter(keep);
   const inMemory = msgs.length;
   let loadError = "";
   try {
     const loader = window.require("WAWebChatLoadMessages");
-    for (let i = 0; i < 3 && msgs.length < limit; i++) {
+    // Only the retention window is kept, so stop as soon as the oldest loaded
+    // message is older than it (seen live: 3 slow loads for history then dropped).
+    const oldest = () => msgs.reduce((m, x) => Math.min(m, tsOf(x) || Infinity), Infinity);
+    for (let i = 0; i < 3 && msgs.length < limit && oldest() > sinceSec; i++) {
       let more;
       // the call's signature changed between WhatsApp Web versions
       try { more = await loader.loadEarlierMsgs({ chat }); } catch { more = await loader.loadEarlierMsgs(chat); }
@@ -89,25 +109,32 @@ export async function readMessagesInPage(chatId, limit) {
       msgs = [...more.filter(keep), ...msgs];
     }
   } catch (e) { loadError = String((e && e.message) || e).slice(0, 120); /* use what is already loaded */ }
-  msgs.sort((a, b) => (a.t || 0) - (b.t || 0));
+  msgs.sort((a, b) => tsOf(a) - tsOf(b));
+  let skipped = 0;
+  msgs = msgs.filter((m) => { const t = tsOf(m); if (!t) { skipped++; return false; } return t >= sinceSec; });
   const out = [];
   for (const m of msgs.slice(-limit)) {
     try {
-      const body = m.type === "chat" ? String(m.body || "") : typeof m.caption === "string" ? m.caption : "";
+      const type = pick(m, "type");
+      const caption = pick(m, "caption");
+      const body = type === "chat" ? String(pick(m, "body") || "") : typeof caption === "string" ? caption : "";
       if (!body) continue;
       let mentions = [];
-      try { mentions = (m.mentionedJidList || []).map((w) => (w && (w._serialized || String(w))) || "").filter(Boolean); } catch { /* none */ }
+      try { mentions = (pick(m, "mentionedJidList") || []).map((w) => (w && (w._serialized || String(w))) || "").filter(Boolean); } catch { /* none */ }
+      const id = idOf(m);
+      const t = tsOf(m);
+      if (!id || id === "[object Object]" || !t) { skipped++; continue; }
       out.push({
-        id: m.id._serialized,
-        fromMe: Boolean(m.id.fromMe),
+        id,
+        fromMe: Boolean((pick(m, "id") || {}).fromMe),
         body,
-        t: Number(m.t || 0),
-        notifyName: String(m.notifyName || (m.senderObj && (m.senderObj.pushname || m.senderObj.name)) || ""),
+        t,
+        notifyName: String(pick(m, "notifyName") || (m.senderObj && (m.senderObj.pushname || m.senderObj.name)) || ""),
         mentions,
       });
     } catch { /* skip a message WhatsApp Web cannot describe */ }
   }
-  return { messages: out, inMemory, loadError };
+  return { messages: out, inMemory, loadError, skipped };
 }
 
 /**
@@ -369,6 +396,12 @@ export class WhatsAppService extends EventEmitter {
   /* ── chat list sync (WhatsApp Web hydrates chats gradually after connecting) ── */
   async _syncOnce(timeoutMs = 30_000) {
     const rows = await withTimeout(this.client.pupPage.evaluate(readChatsInPage), timeoutMs, "chat list");
+    // Previews read like WhatsApp: "@You" / "@Name", never "@<digits>".
+    const tagged = rows.filter((r) => r.lastMentions?.length);
+    if (tagged.length) {
+      const named = await this.client.pupPage.evaluate(nameMentionsInPage, tagged.map((r) => ({ text: r.last, ids: r.lastMentions })), this.me?.number || null).catch(() => null);
+      if (named) tagged.forEach((r, i) => { r.last = named[i].text; });
+    }
     this.emit("chats", rows.map((r) => ({
       id: r.id,
       name: r.name,
@@ -455,10 +488,10 @@ export class WhatsAppService extends EventEmitter {
     const page = this.client.pupPage;
     const tag = `[wa] ${String(this.userId).slice(0, 8)}`;
     const work = (async () => {
-      const [info, res] = await Promise.all([page.evaluate(readChatInPage, chatId), page.evaluate(readMessagesInPage, chatId, limit)]);
+      const [info, res] = await Promise.all([page.evaluate(readChatInPage, chatId), page.evaluate(readMessagesInPage, chatId, limit, Math.floor((Date.now() - (this.config.retentionHours ?? 24) * 3_600_000) / 1000))]);
       const msgs = res.messages;
       // Diagnostics only: counts, never ids or text.
-      console.log(`${tag} chat history: ${res.inMemory} already loaded, ${msgs.length} with text${res.loadError ? `, load-earlier failed: ${res.loadError}` : ""}`);
+      console.log(`${tag} chat history: ${res.inMemory} already loaded, ${msgs.length} with text from the last ${this.config.retentionHours ?? 24} h${res.skipped ? `, ${res.skipped} without id/time skipped` : ""}${res.loadError ? `, load-earlier failed: ${res.loadError}` : ""}`);
       const withMentions = msgs.filter((m) => m.mentions?.length);
       if (withMentions.length) {
         const named = await page.evaluate(nameMentionsInPage, withMentions.map((m) => ({ text: m.body, ids: m.mentions })), this.me?.number || null);

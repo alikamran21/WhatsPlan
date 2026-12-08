@@ -88,6 +88,18 @@ export function createWhatsAppManager({ db, config, clock, audit, emitter, inges
     clientId,
     sessionName,
 
+    /** Start-up: bring every stored link back (staggered), so WhatsApp keeps
+     *  listening while nobody has the site open and the app is ready sooner. */
+    async restoreAll({ gapMs = 10_000 } = {}) {
+      const ids = db.prepare("SELECT user_id FROM wa_links WHERE linked_at IS NOT NULL").all().map((r) => r.user_id);
+      let n = 0;
+      for (const id of ids) {
+        if (services.has(id) || !(await hasStoredSession(id))) continue;
+        setTimeout(() => this.restoreIfNeeded(id).catch(() => {}), n++ * gapMs).unref?.();
+      }
+      return n;
+    },
+
     async restoreIfNeeded(userId) {
       if (services.has(userId) || !(await hasStoredSession(userId))) return;
       if (services.has(userId)) return;
@@ -157,7 +169,11 @@ export function createWhatsAppManager({ db, config, clock, audit, emitter, inges
 
     async refreshMessages(userId, chatId) {
       const svc = services.get(userId);
-      if (svc && svc.status === "linked") ingest.storeFetched(userId, await svc.refreshMessages(chatId, 40));
+      if (svc && svc.status === "linked") {
+        const fetched = await svc.refreshMessages(chatId, 40);
+        const stored = ingest.storeFetched(userId, fetched);
+        if (fetched.length) console.log(`[wa] ${String(userId).slice(0, 8)} history: ${stored} new of ${fetched.length} saved`);
+      }
       // Stored messages of an AI-reading chat that were never classified (history
       // loaded after the switch was turned on) go to the planner too (UC-04).
       if (ingest.aiEnabled(userId, chatId)) ingest.classifyBacklog(userId, chatId).catch(() => {});
@@ -174,6 +190,7 @@ export function createWhatsAppManager({ db, config, clock, audit, emitter, inges
 
     /** Shut down services whose account has had no open socket for waIdleMs. */
     evictIdle(isUserConnected) {
+      if (!config.waIdleMs) return; // default: keep links connected
       const now = clock.now();
       for (const [userId, svc] of services) {
         if (isUserConnected(userId)) { idleSince.delete(userId); continue; }

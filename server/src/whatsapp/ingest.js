@@ -31,6 +31,8 @@ export function createIngest({ db, cipher, clock, classifier, planner, emitter, 
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
 
   function storeMessage(userId, m) {
+    // never file messages under a broken key (one bad id would swallow every later message)
+    if (!m?.id || !m.chatId || /^(undefined|null|[object Object])$/.test(String(m.id))) return false;
     const now = clock.now();
     const r = insertMsg.run(userId, String(m.id), String(m.chatId), m.chatName || "", m.fromName || "",
       m.body ? cipher.encrypt(m.body) : null, Number(m.timestamp) || now, now, m.fromMe ? 1 : 0);
@@ -79,10 +81,12 @@ export function createIngest({ db, cipher, clock, classifier, planner, emitter, 
       // minimisation): opening a chat must not copy days-old messages from
       // people who never chose WhatsPlan onto the server.
       const cutoff = clock.now() - config.retentionHours * 3_600_000;
+      let stored = 0;
       for (const m of msgs || []) {
         if (Number(m.timestamp) < cutoff) continue;
-        if (storeMessage(userId, m)) emitter.toUser(userId, "message", msgView(db.prepare("SELECT * FROM messages WHERE user_id = ? AND id = ?").get(userId, String(m.id))));
+        if (storeMessage(userId, m)) { stored++; emitter.toUser(userId, "message", msgView(db.prepare("SELECT * FROM messages WHERE user_id = ? AND id = ?").get(userId, String(m.id)))); }
       }
+      return stored;
     },
 
     async handleIncoming(userId, m) {

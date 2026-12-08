@@ -241,7 +241,7 @@ test("WhatsApp chat list: one unreadable chat is skipped, not fatal (live 'chat 
   try {
     const rows = readChatsInPage();
     assert.deepEqual(rows.map((r) => r.id), ["123-456@g.us", "92300@c.us"]);
-    assert.deepEqual(rows[0], { id: "123-456@g.us", name: "BSCS-5A", isGroup: true, t: 1700000000, unread: 3, last: "Quiz moved to Tuesday" });
+    assert.deepEqual(rows[0], { id: "123-456@g.us", name: "BSCS-5A", isGroup: true, t: 1700000000, unread: 3, last: "Quiz moved to Tuesday", lastMentions: [] });
     assert.equal(rows[1].last, "poster draft"); // never the base64 thumbnail
     assert.equal(rows[1].isGroup, false);
     assert.deepEqual(readChatInPage("123-456@g.us"), { name: "BSCS-5A", isGroup: true });
@@ -306,4 +306,25 @@ test("FR-15: null fields and an empty priority are normalised, not a reason to d
   assert.equal(r.datetime, "");
   assert.equal(validateAiResult(JSON.stringify({ category: "task", priority: "urgent" }), "x"), null); // still strict on real values
   assert.equal(validateAiResult(JSON.stringify({ category: "task", extra: 1 }), "x"), null);
+});
+
+test("WhatsApp chat history: fields exposed only via get()/serialize() are still read; no id/time = skipped, never stored under 'undefined'", async () => {
+  const { readMessagesInPage } = await import("../src/whatsapp/client.js");
+  const now = Math.floor(Date.now() / 1000);
+  const viaGet = (attrs) => ({ get: (k) => attrs[k] });
+  const msgs = [
+    viaGet({ id: { _serialized: "g1", fromMe: false }, type: "chat", body: "via get()", t: now - 60 }),
+    { serialize: () => ({ id: { _serialized: "s1", fromMe: true }, type: "chat", body: "via serialize()", t: now - 30 }) },
+    viaGet({ type: "chat", body: "no id", t: now - 20 }),
+    viaGet({ id: { _serialized: "x1" }, type: "chat", body: "no time" }),
+    viaGet({ id: { _serialized: "old" }, type: "chat", body: "two days old", t: now - 48 * 3600 }),
+  ];
+  globalThis.window = { require: (n) => (n === "WAWebCollections" ? { Chat: { get: () => ({ msgs: { getModelsArray: () => msgs } }) } } : { loadEarlierMsgs: async () => [] }) };
+  try {
+    const res = await readMessagesInPage("c@g.us", 40, now - 24 * 3600);
+    assert.deepEqual(res.messages.map((m) => [m.id, m.body, m.fromMe]), [["g1", "via get()", false], ["s1", "via serialize()", true]]);
+    assert.equal(res.skipped, 2); // "no id" and "no time"
+  } finally {
+    delete globalThis.window;
+  }
 });

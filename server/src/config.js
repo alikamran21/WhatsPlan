@@ -98,7 +98,11 @@ export function loadConfig(overrides = {}, env = process.env) {
     sendLimitPerHour: 20, // NFR-25
     adminEmails: list(env.ADMIN_EMAILS).map((e) => e.toLowerCase()),
     classifyOwn: bool(env.CLASSIFY_OWN),
-    waIdleMs: 30 * 60_000,
+    // 0 (default) keeps every linked account connected, so the planner keeps
+    // collecting while nobody has the site open; set WA_IDLE_MINUTES to free
+    // memory on small hosts (links then reconnect on the next visit).
+    waIdleMs: num(env.WA_IDLE_MINUTES, 0) * 60_000,
+    waRestoreOnBoot: bool(env.WA_RESTORE_ON_BOOT, true),
   };
 
   const merged = { ...base };
