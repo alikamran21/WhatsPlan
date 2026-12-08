@@ -58,6 +58,19 @@ export function buildUserTurn(payload) {
   return `<message>${JSON.stringify(payload).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")}</message>`;
 }
 
+/** gpt-oss models reason before answering; keep that short so the answer fits and stays fast. */
+export const reasoningOpts = (model) => (/^openai\/gpt-oss/.test(String(model)) ? { reasoning_effort: "low" } : {});
+
+/** Groq's own error message (no secrets in it), so "model retired" is visible in the log. */
+export async function groqReason(res, model) {
+  try {
+    const j = await res.json();
+    const code = j?.error?.code || "";
+    if (code === "model_not_found") return ` — model "${model}" is not available on Groq; set GROQ_MODEL (e.g. openai/gpt-oss-20b)`;
+    return j?.error?.message ? ` — ${String(j.error.message).slice(0, 160)}` : "";
+  } catch { return ""; }
+}
+
 /** Strict FR-15 check. Returns a normalized result or null. */
 export function validateAiResult(content, originalText) {
   let obj;
@@ -66,6 +79,9 @@ export function validateAiResult(content, originalText) {
   for (const [k, v] of Object.entries(obj)) {
     const type = SCHEMA[k];
     if (!type) return null; // unknown field
+    // "not present" written as null, or an empty priority for a non-task, is
+    // harmless and is normalised below; anything else must match exactly.
+    if (v === null || (type === "priority" && v === "")) continue;
     if (type === "string" && (typeof v !== "string" || v.length > 500)) return null;
     if (type === "number" && (typeof v !== "number" || !Number.isFinite(v) || v < 0 || v > 1)) return null;
     if (type === "boolean" && typeof v !== "boolean") return null;
@@ -107,11 +123,12 @@ export function createClassifier({ config, stats, fetchImpl = globalThis.fetch, 
           messages: [{ role: "system", content: SYSTEM_PROMPT }, { role: "user", content: buildUserTurn(payload) }],
           response_format: { type: "json_object" },
           temperature: 0.1,
-          max_tokens: 400,
+          max_tokens: 800,
+          ...reasoningOpts(config.groq.model),
         }),
         signal: ctrl.signal,
       });
-      if (!res.ok) throw new Error(`AI service responded ${res.status}`);
+      if (!res.ok) throw new Error(`AI service responded ${res.status}${await groqReason(res, config.groq.model)}`);
       const data = await res.json();
       return data?.choices?.[0]?.message?.content ?? "";
     } finally {

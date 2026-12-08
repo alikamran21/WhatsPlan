@@ -263,7 +263,7 @@ function renderNextUp(next, counts, now) {
       h("div", { class: "facts" },
         kind === "meeting" ? linkView(item) : null,
         kind === "meeting" && item.location ? h("span", { class: "fact" }, icon("map"), item.location) : null,
-        kind === "task" && item.assignee ? h("span", { class: "fact" }, icon("user"), item.assignee) : null,
+        kind === "task" && item.assignee ? assigneeFact(item.assignee) : null,
         item.pinned ? pill("Pinned", { icon: "pin" }) : null),
       h("div", null, receipt(item))));
 }
@@ -302,7 +302,7 @@ function taskRow(t, now) {
       h("p", { class: "pitem-title" }, title),
       h("div", { class: "facts" },
         w ? h("span", { class: "fact" }, icon("calendar"), `Due ${dayLabel(w.date, now)}${w.hasTime ? ` ${hhmm(w.date)}` : ""}`) : null,
-        t.assignee ? h("span", { class: "fact" }, icon("user"), t.assignee) : null,
+        t.assignee ? assigneeFact(t.assignee) : null,
         t.priority === "high" ? h("span", { class: "fact prio-high" }, icon("alert", "ic-sm"), "High priority") : null,
         t.incomplete && !t.done ? incompletePill() : null,
         t.pinned ? pill("Pinned", { icon: "pin" }) : null),
@@ -665,3 +665,10 @@ async function init() {
 
 document.addEventListener("DOMContentLoaded", init);
 window.addEventListener("unload", stopPolling);
+
+/** "You" = mentioned, or asked in a 1-on-1 chat (server rule). */
+function assigneeFact(who) {
+  return who === "You"
+    ? h("span", { class: "fact fact-you" }, icon("user"), "Assigned to you")
+    : h("span", { class: "fact" }, icon("user"), who);
+}

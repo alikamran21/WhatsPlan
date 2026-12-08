@@ -224,7 +224,7 @@ function Thread({
 
   useSocketEvent<Message>("message", (m) => {
     if (m.chatId !== chat.id) return;
-    setMsgs((list) => (list.some((x) => x.id === m.id) ? list : [...list, m]));
+    setMsgs((list) => (list.some((x) => x.id === m.id) ? list : [...list, m].sort((a, b) => a.timestamp - b.timestamp)));
   });
 
   useEffect(() => {

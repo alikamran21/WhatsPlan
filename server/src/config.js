@@ -71,7 +71,7 @@ export function loadConfig(overrides = {}, env = process.env) {
 
     groq: {
       apiKey: env.GROQ_API_KEY || "",
-      model: env.GROQ_MODEL || "llama-3.3-70b-versatile",
+      model: env.GROQ_MODEL || "openai/gpt-oss-20b",
       timeoutMs: 10_000, // FR-14
       dailyLimit: num(env.GROQ_DAILY_LIMIT, 14_400),
     },

@@ -265,11 +265,45 @@ test("WhatsApp chat history: one unreadable message is skipped, media without te
   const chat = { msgs: { getModelsArray: () => msgs } };
   globalThis.window = { require: (name) => (name === "WAWebCollections" ? { Chat: { get: (cid) => (cid === "c@g.us" ? chat : null) } } : { loadEarlierMsgs: async () => [] }) };
   try {
-    const out = await readMessagesInPage("c@g.us", 40);
+    const res = await readMessagesInPage("c@g.us", 40);
+    const out = res.messages;
+    assert.equal(res.inMemory, 5);
     assert.deepEqual(out.map((m) => [m.id, m.body, m.fromMe]), [["m1", "first", true], ["m3", "third", false], ["m4", "poster", false]]);
     assert.equal(out[2].notifyName, "Ali");
-    assert.deepEqual(await readMessagesInPage("missing@g.us", 40), []);
+    assert.deepEqual((await readMessagesInPage("missing@g.us", 40)).messages, []);
   } finally {
     delete globalThis.window;
   }
+});
+
+test("Mentions: '@<digits>' becomes '@You' or the contact's name, never digits", async () => {
+  const { nameMentionsInPage } = await import("../src/whatsapp/client.js");
+  const contacts = { "92300777@c.us": { pushname: "Ayesha" }, "555@lid": { name: "+92 300 1112223" } };
+  globalThis.window = {
+    require: (n) => (n === "WAWebUserPrefsMeUser"
+      ? { getMaybeMeUser: () => ({ user: "923063333944" }), getMaybeMeLidUser: () => ({ user: "19164680962281" }) }
+      : { Contact: { get: (id) => contacts[id] } }),
+  };
+  try {
+    const [a, b, c] = nameMentionsInPage([
+      { text: "@19164680962281 Can you please let me know the SECP category?", ids: ["19164680962281@lid"] },
+      { text: "@92300777 and @555 bring the files", ids: ["92300777@c.us", "555@lid"] },
+      { text: "no mentions here", ids: [] },
+    ]);
+    assert.deepEqual(a, { text: "@You Can you please let me know the SECP category?", mentionsMe: true });
+    assert.deepEqual(b, { text: "@Ayesha and @member bring the files", mentionsMe: false }); // phone-like name never used
+    assert.deepEqual(c, { text: "no mentions here", mentionsMe: false });
+  } finally {
+    delete globalThis.window;
+  }
+});
+
+test("FR-15: null fields and an empty priority are normalised, not a reason to drop the AI answer", async () => {
+  const { validateAiResult } = await import("../src/ai/classifier.js");
+  const r = validateAiResult(JSON.stringify({ category: "chatter", confidence: 0.99, title: "", datetime: null, link: "", priority: "", summary: "hi", incomplete: false }), "hi");
+  assert.equal(r.category, "chatter");
+  assert.equal(r.priority, "medium");
+  assert.equal(r.datetime, "");
+  assert.equal(validateAiResult(JSON.stringify({ category: "task", priority: "urgent" }), "x"), null); // still strict on real values
+  assert.equal(validateAiResult(JSON.stringify({ category: "task", extra: 1 }), "x"), null);
 });

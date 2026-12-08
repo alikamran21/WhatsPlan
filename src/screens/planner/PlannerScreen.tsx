@@ -57,7 +57,8 @@ import {
 } from "../../ui/primitives";
 import { EditItemDialog } from "./EditItemDialog";
 
-type Filter = "all" | "meetings" | "tasks" | "announcements";
+type Filter = "all" | "meetings" | "tasks" | "mine" | "announcements";
+const isMine = (t: { assignee?: string }) => t.assignee === "You";
 type Ref = { type: ItemType; id: string };
 
 const titleOf = (it: PlannerItem) =>
@@ -95,7 +96,9 @@ export function PlannerScreen({
   const byChat = <T extends PlannerItem>(list: T[]) =>
     chat === "all" ? list : list.filter((x) => x.chatId === chat);
   const meetings = byChat(planner.meetings);
-  const tasks = byChat(planner.tasks);
+  const allTasks = byChat(planner.tasks);
+  const mineCount = allTasks.filter((t) => isMine(t) && !t.done).length;
+  const tasks = filter === "mine" ? allTasks.filter(isMine) : allTasks;
   const anns = byChat(planner.announcements);
   const all = useMemo(
     () => [...planner.meetings, ...planner.tasks, ...planner.announcements] as PlannerItem[],
@@ -183,7 +186,8 @@ export function PlannerScreen({
 
   const empty = plannerLoaded && !all.length;
   const showM = filter === "all" || filter === "meetings";
-  const showT = filter === "all" || filter === "tasks";
+  // "For you" = tasks assigned to the account owner (mentioned, or asked in a 1-on-1 chat)
+  const showT = filter === "all" || filter === "tasks" || filter === "mine";
   const showA = filter === "all" || filter === "announcements";
 
   return (
@@ -218,6 +222,7 @@ export function PlannerScreen({
                 { value: "all", label: "All" },
                 { value: "meetings", label: "Meetings", count: meetings.length },
                 { value: "tasks", label: "Tasks", count: openTasks.length },
+                { value: "mine", label: "For you", count: mineCount },
                 { value: "announcements", label: "Announcements", count: anns.length },
               ]}
             />
@@ -483,9 +488,9 @@ function TaskRow({
             </span>
           )}
           {t.assignee && (
-            <span className="fact">
+            <span className={isMine(t) ? "fact fact-you" : "fact"}>
               <Icon as={UserIcon} />
-              {t.assignee}
+              {isMine(t) ? "Assigned to you" : t.assignee}
             </span>
           )}
           {t.priority === "high" && (

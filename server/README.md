@@ -75,7 +75,7 @@ See [`.env.example`](.env.example) for every variable. The important ones:
 | `WA_LIVE_DIR` | `<tmp>/whatsplan-live` | decrypted Chromium profiles while running; not the data volume |
 | `RETENTION_HOURS` | 24 | clamped to 1–72 |
 | `ADMIN_EMAILS` | — | admin accounts (TOTP required) |
-| `GROQ_API_KEY`, `GROQ_MODEL` | —, llama-3.3-70b-versatile | blank = keyword classifier |
+| `GROQ_API_KEY`, `GROQ_MODEL` | —, openai/gpt-oss-20b | blank = keyword classifier |
 | `BREVO_API_KEY`, `EMAIL_FROM` | — | codes and security notices |
 | `HIBP_CHECK` | false | k-anonymity breached-password check |
 | `PRIVACY_VERSION` | 2026-12 | bump to require re-acceptance before linking |

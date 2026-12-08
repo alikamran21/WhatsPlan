@@ -223,3 +223,9 @@ a { color: inherit; text-decoration: underline; text-underline-offset: 3px; text
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* Tasks assigned to the account owner */
+.fact.fact-you { color: var(--text, #ececec); font-weight: 600; }
+.fact.fact-you svg { color: var(--accent); }
+.tile-w .fact.fact-you { color: inherit; }
+.tile-w .fact.fact-you svg { color: var(--accent-on-tile); }

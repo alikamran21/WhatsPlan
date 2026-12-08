@@ -74,33 +74,78 @@ export function readChatsInPage() {
  */
 export async function readMessagesInPage(chatId, limit) {
   const chat = window.require("WAWebCollections").Chat.get(chatId);
-  if (!chat) return [];
+  if (!chat) return { messages: [], inMemory: 0, loadError: "chat not found" };
   const keep = (m) => { try { return Boolean(m) && !m.isNotification; } catch { return false; } };
   let msgs = chat.msgs.getModelsArray().filter(keep);
+  const inMemory = msgs.length;
+  let loadError = "";
   try {
     const loader = window.require("WAWebChatLoadMessages");
     for (let i = 0; i < 3 && msgs.length < limit; i++) {
-      const more = await loader.loadEarlierMsgs({ chat });
+      let more;
+      // the call's signature changed between WhatsApp Web versions
+      try { more = await loader.loadEarlierMsgs({ chat }); } catch { more = await loader.loadEarlierMsgs(chat); }
       if (!more || !more.length) break;
       msgs = [...more.filter(keep), ...msgs];
     }
-  } catch { /* use what is already loaded */ }
+  } catch (e) { loadError = String((e && e.message) || e).slice(0, 120); /* use what is already loaded */ }
   msgs.sort((a, b) => (a.t || 0) - (b.t || 0));
   const out = [];
   for (const m of msgs.slice(-limit)) {
     try {
       const body = m.type === "chat" ? String(m.body || "") : typeof m.caption === "string" ? m.caption : "";
       if (!body) continue;
+      let mentions = [];
+      try { mentions = (m.mentionedJidList || []).map((w) => (w && (w._serialized || String(w))) || "").filter(Boolean); } catch { /* none */ }
       out.push({
         id: m.id._serialized,
         fromMe: Boolean(m.id.fromMe),
         body,
         t: Number(m.t || 0),
         notifyName: String(m.notifyName || (m.senderObj && (m.senderObj.pushname || m.senderObj.name)) || ""),
+        mentions,
       });
     } catch { /* skip a message WhatsApp Web cannot describe */ }
   }
-  return out;
+  return { messages: out, inMemory, loadError };
+}
+
+/**
+ * Runs INSIDE WhatsApp Web. A mention arrives in the text as "@<id digits>"
+ * (seen live: "@19164680962281 Can you please…"), where the WhatsApp app shows
+ * the person's name. Replace each with "@You" for the linked account or the
+ * contact's name, never digits (they can be phone numbers, NFR-11).
+ * batch: [{ text, ids: ["<user>@lid" | "<user>@c.us", …] }] → [{ text, mentionsMe }]
+ */
+export function nameMentionsInPage(batch, myPhoneUser) {
+  const me = new Set(myPhoneUser ? [String(myPhoneUser)] : []);
+  try {
+    const U = window.require("WAWebUserPrefsMeUser");
+    for (const f of ["getMaybeMeUser", "getMaybeMeLidUser", "getMaybeMePnUser"]) {
+      try { const w = U[f] && U[f](); if (w) me.add(String(w.user || String(w._serialized || "").split("@")[0])); } catch { /* not in this version */ }
+    }
+  } catch { /* module renamed: fall back to the phone number */ }
+  let Contact = null;
+  try { Contact = window.require("WAWebCollections").Contact; } catch { /* no contact store */ }
+  const nameOf = (id) => {
+    try {
+      const c = Contact && Contact.get(id);
+      const n = c && (c.name || c.pushname || c.verifiedName || "");
+      return n && !/^\+?[\d\s\-().]{6,}$/.test(n) ? String(n) : "";
+    } catch { return ""; }
+  };
+  return batch.map(({ text, ids }) => {
+    let out = String(text || "");
+    let mentionsMe = false;
+    for (const id of ids || []) {
+      const user = String(id).split("@")[0];
+      if (!user || !out.includes("@" + user)) continue;
+      const isMe = me.has(user);
+      if (isMe) mentionsMe = true;
+      out = out.split("@" + user).join("@" + (isMe ? "You" : nameOf(id) || "member"));
+    }
+    return { text: out, mentionsMe };
+  });
 }
 
 /** Same idea for one chat (used when the library's getChat() fails). */
@@ -384,15 +429,23 @@ export class WhatsAppService extends EventEmitter {
       try { const c = await m.getContact(); fromName = c.pushname || c.name || ""; } catch { /* some types have no contact */ }
     }
     if (PHONE_RE.test(fromName)) fromName = ""; // never keep a phone number as a name
+    let body = m.body || "";
+    let mentionsMe = false;
+    const ids = (m.mentionedIds || []).map((x) => (typeof x === "string" ? x : x?._serialized)).filter(Boolean);
+    if (body && ids.length) {
+      const named = await this.client?.pupPage?.evaluate(nameMentionsInPage, [{ text: body, ids }], this.me?.number || null).catch(() => null);
+      if (named?.[0]) ({ text: body, mentionsMe } = named[0]);
+    }
     this.emit("message", {
       id: m.id._serialized,
       chatId,
       chatName: chat.name,
       isGroup: chat.isGroup,
       fromName,
-      body: m.body || "",
+      body,
       timestamp: (m.timestamp || 0) * 1000,
       fromMe: !!m.fromMe,
+      mentionsMe,
     });
   }
 
@@ -400,17 +453,26 @@ export class WhatsAppService extends EventEmitter {
   async refreshMessages(chatId, limit = 40) {
     if (this.status !== "linked" || !this.client) return [];
     const page = this.client.pupPage;
+    const tag = `[wa] ${String(this.userId).slice(0, 8)}`;
     const work = (async () => {
-      const [info, msgs] = await Promise.all([page.evaluate(readChatInPage, chatId), page.evaluate(readMessagesInPage, chatId, limit)]);
+      const [info, res] = await Promise.all([page.evaluate(readChatInPage, chatId), page.evaluate(readMessagesInPage, chatId, limit)]);
+      const msgs = res.messages;
+      // Diagnostics only: counts, never ids or text.
+      console.log(`${tag} chat history: ${res.inMemory} already loaded, ${msgs.length} with text${res.loadError ? `, load-earlier failed: ${res.loadError}` : ""}`);
+      const withMentions = msgs.filter((m) => m.mentions?.length);
+      if (withMentions.length) {
+        const named = await page.evaluate(nameMentionsInPage, withMentions.map((m) => ({ text: m.body, ids: m.mentions })), this.me?.number || null);
+        withMentions.forEach((m, i) => { m.body = named[i].text; m.mentionsMe = named[i].mentionsMe; });
+      }
       const chatName = info?.name || "";
       const isGroup = info ? info.isGroup : chatId.endsWith("@g.us");
       return msgs.map((m) => ({
         id: m.id, chatId, chatName, isGroup,
         fromName: m.fromMe ? this.me?.name || "You" : PHONE_RE.test(m.notifyName) ? "" : m.notifyName,
-        body: m.body, timestamp: m.t * 1000, fromMe: m.fromMe,
+        body: m.body, timestamp: m.t * 1000, fromMe: m.fromMe, mentionsMe: !!m.mentionsMe,
       }));
     })();
-    return withTimeout(work, 8000, "fetchMessages").catch((e) => {
+    return withTimeout(work, 20_000, "fetchMessages").catch((e) => {
       console.warn(`[wa] ${String(this.userId).slice(0, 8)} could not load chat history:`, e.message);
       return [];
     });

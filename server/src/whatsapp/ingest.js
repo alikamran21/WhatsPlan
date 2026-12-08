@@ -98,6 +98,13 @@ export function createIngest({ db, cipher, clock, classifier, planner, emitter, 
       if (!allowed()) return null; // FR-09: nothing leaves the server for this chat
       const cls = await classifier.classify(m, { isAllowed: allowed });
       if (!cls || !allowed()) return null; // FR-11: switched off while the call was in flight
+      if (cls.category === "task" && !m.fromMe) {
+        // A task that @mentions the account owner, or comes to them in a 1-on-1
+        // chat, is theirs, whatever the classifier guessed.
+        const isGroup = typeof m.isGroup === "boolean" ? m.isGroup : !!api.getChat(userId, String(m.chatId))?.isGroup;
+        if (m.mentionsMe || /(^|[^\w@])@You\b/.test(m.body || "")) cls.assignee = "You";
+        else if (!cls.assignee && !isGroup) cls.assignee = "You";
+      }
       db.prepare("UPDATE messages SET classified = 1, category = ? WHERE user_id = ? AND id = ?").run(cls.category, userId, String(m.id));
       const item = planner.apply(userId, m, cls);
       if (item) emitter.toUser(userId, "item", { type: item.type, item });

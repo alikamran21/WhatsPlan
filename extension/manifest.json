@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "WhatsPlan",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Your WhatsPlan planner at a glance: meetings, tasks and announcements from the WhatsApp chats you chose.",
   "action": {
     "default_popup": "popup.html",

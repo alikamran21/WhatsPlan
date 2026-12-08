@@ -361,3 +361,20 @@ test("UC-04 / FR-21: history loaded for an AI-reading chat is classified; histor
   assert.deepEqual(thread.map((m) => m.body), ["Planning call tomorrow 5pm https://zoom.us/j/42"]);
   await waitFor(async () => (await items(u, "meetings")).length === 1);
 });
+
+test("Tasks that @mention the account owner, or arrive in a 1-on-1 chat, are assigned to You", async () => {
+  const u = await linkedUserWithAi();
+  t.config.groq.enabled = false; // keyword classifier: deterministic
+  const now = clock.now();
+  await t.srv.deps.ingest.handleIncoming(u.user.id, msg(CHAT, "@You please send the SECP form by Friday", { timestamp: now, mentionsMe: true }));
+  await t.srv.deps.ingest.handleIncoming(u.user.id, msg(CHAT, "please submit the lab report by Monday", { timestamp: now + 1000 }));
+  let tasks = await items(u, "tasks");
+  assert.equal(tasks.find((x) => /SECP/.test(x.description)).assignee, "You");
+  assert.notEqual(tasks.find((x) => /lab report/.test(x.description)).assignee, "You"); // group, not mentioned
+  const DM = "923001112223@c.us";
+  t.srv.deps.ingest.upsertChats(u.user.id, [{ id: DM, name: "Sana", isGroup: false, lastMessage: "", timestamp: now, unread: 0 }]);
+  t.srv.deps.ingest.setAi(u.user.id, DM, true);
+  await t.srv.deps.ingest.handleIncoming(u.user.id, msg(DM, "please bring the files tomorrow", { chatName: "Sana", isGroup: false, timestamp: now + 2000 }));
+  tasks = await items(u, "tasks");
+  assert.equal(tasks.find((x) => /bring the files/.test(x.description)).assignee, "You");
+});

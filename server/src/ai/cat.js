@@ -1,3 +1,4 @@
+import { groqReason, reasoningOpts } from "./classifier.js";
 /**
  * Pixel Cat companion (FR-26). Only the companion conversation is sent to the
  * AI service — never WhatsApp messages (NFR-11). Without a Groq key it returns
@@ -34,10 +35,10 @@ export function createCompanion({ config, stats, fetchImpl = globalThis.fetch })
         const res = await fetchImpl("https://api.groq.com/openai/v1/chat/completions", {
           method: "POST",
           headers: { Authorization: `Bearer ${config.groq.apiKey}`, "Content-Type": "application/json" },
-          body: JSON.stringify({ model: config.groq.model, messages: [{ role: "system", content: SYSTEM }, ...history], temperature: 0.7, max_tokens: 180 }),
+          body: JSON.stringify({ model: config.groq.model, messages: [{ role: "system", content: SYSTEM }, ...history], temperature: 0.7, max_tokens: 600, ...reasoningOpts(config.groq.model) }),
           signal: ctrl.signal,
         });
-        if (!res.ok) throw new Error(`AI service responded ${res.status}`);
+        if (!res.ok) throw new Error(`AI service responded ${res.status}${await groqReason(res, config.groq.model)}`);
         const data = await res.json();
         return parseCompanionReply(data?.choices?.[0]?.message?.content);
       } catch (e) {
