@@ -94,6 +94,11 @@ export class WhatsAppService extends EventEmitter {
         backupSyncIntervalMs: 5 * 60_000,
       }),
       qrMaxRetries: 5, // UC-03 2a
+      // The library caches WhatsApp Web's index page in ./.wwebjs_cache by
+      // default, i.e. under /app, which the non-root container user cannot
+      // write: linking then failed right after the scan. Keep it with the
+      // live profile instead (never on the data volume).
+      webVersionCache: { type: "local", path: path.join(this.config.waLiveDir, ".wwebjs_cache") },
       puppeteer: {
         headless: true,
         executablePath: this.config.chromiumPath,
@@ -104,13 +109,45 @@ export class WhatsAppService extends EventEmitter {
     });
     this.client = client;
 
+    // Progress log: a short account tag only, never the QR, numbers or emails.
+    const tag = `[wa] ${String(this.userId).slice(0, 8)}`;
+    console.log(`${tag} starting WhatsApp Web (${restoring ? "restore" : "new link"})`);
+    let lastPct = -1;
+    client.on("loading_screen", (pct) => {
+      if (pct !== lastPct) console.log(`${tag} loading ${pct}%`);
+      lastPct = pct;
+    });
+
+    // The library waits for WhatsApp Web with no time limit, so a stall used to
+    // leave the UI on "Starting…" forever. Give up after a while and say so.
+    let progressed = false;
+    const watchdogMs = this.config.waStartTimeoutMs ?? 150_000;
+    const watchdog = setTimeout(() => {
+      if (progressed || this.client !== client) return;
+      console.warn(`${tag} WhatsApp Web did not reach the QR / sign-in step within ${Math.round(watchdogMs / 1000)} s; stopping it`);
+      this.client = null;
+      this.emit("error", new Error("WhatsApp Web start timed out"));
+      this._set("disconnected", { qr: null, error: "WhatsApp took too long to start — try again" });
+      client.destroy().catch(() => {});
+    }, watchdogMs);
+    watchdog.unref?.();
+    const progress = () => { progressed = true; this._startRetried = false; clearTimeout(watchdog); };
+
     client.on("qr", async (qr) => {
+      progress();
       // A restore that asks for a QR means the stored session is no longer valid.
       try { this.qr = await qrcode.toDataURL(qr); } catch { this.qr = null; }
+      if (this.status !== "waiting_for_scan") console.log(`${tag} QR code ready`);
       this._set("waiting_for_scan"); // the QR itself is never logged (FR-06)
     });
-    client.on("authenticated", () => { if (this.status === "waiting_for_scan") this._set("starting", { qr: null }); });
+    client.on("authenticated", () => {
+      progress();
+      console.log(`${tag} authenticated`);
+      if (this.status === "waiting_for_scan") this._set("starting", { qr: null });
+    });
     client.on("ready", () => {
+      progress();
+      console.log(`${tag} linked and ready`);
       this._reconnectTries = 0;
       const wid = client.info?.wid;
       this.me = { name: client.info?.pushname || null, number: wid?.user || null };
@@ -122,13 +159,22 @@ export class WhatsAppService extends EventEmitter {
     client.on("message_create", (m) => this._onMessage(m).catch((e) => this.emit("error", e)));
 
     client.initialize().catch((e) => {
-      console.warn("[wa] could not start WhatsApp Web:", e.message);
+      clearTimeout(watchdog);
+      console.warn(`${tag} could not start WhatsApp Web:`, e.message);
       this.emit("error", e);
-      if (this.client === client) {
-        this.client = null;
-        this._set("disconnected", { qr: null, error: "WhatsApp could not start — try again shortly" });
-      }
       client.destroy().catch(() => {});
+      if (this.client !== client) return;
+      this.client = null;
+      // A cold start sometimes loses a race inside whatsapp-web.js ("reading
+      // 'Socket'"); one quiet retry fixes it, a second failure is reported.
+      if (!this._startRetried && !this._stopping) {
+        this._startRetried = true;
+        console.log(`${tag} retrying once`);
+        setTimeout(() => { if (!this.client && !this._stopping) this.start({ restoring }).catch(() => {}); }, 3000).unref?.();
+        return;
+      }
+      this._startRetried = false;
+      this._set("disconnected", { qr: null, error: "WhatsApp could not start — try again shortly" });
     });
   }
 
