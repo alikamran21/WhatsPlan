@@ -28,6 +28,55 @@ const withTimeout = (p, ms, what = "operation") =>
 
 const PHONE_RE = /^\+?[\d\s\-().]{6,}$/;
 
+/** Status updates and channels are not chats; WhatsPlan never reads them. */
+export const NOT_A_CHAT = /^status@broadcast$|@newsletter$/;
+
+/**
+ * Runs INSIDE WhatsApp Web (passed to page.evaluate, so it must stay
+ * self-contained). whatsapp-web.js getChats() resolves every chat with
+ * Promise.all, so one chat it cannot serialise (seen live as a minified
+ * error "r") failed the whole list. Read only the fields we need, one chat at
+ * a time, and skip the ones WhatsApp Web cannot describe.
+ */
+export function readChatsInPage() {
+  const out = [];
+  const list = window.require("WAWebCollections").Chat.getModelsArray();
+  for (const c of list) {
+    try {
+      const id = c && c.id && c.id._serialized;
+      if (!id || /^status@broadcast$|@newsletter$/.test(id)) continue;
+      let title = "";
+      try { title = c.formattedTitle || ""; } catch { /* getter can throw */ }
+      let last = "";
+      try {
+        const m = c.msgs && c.msgs.last && c.msgs.last();
+        // media "body" can be a base64 thumbnail: only take real text
+        if (m) last = m.type === "chat" ? String(m.body || "") : typeof m.caption === "string" ? m.caption : "";
+      } catch { /* no last message */ }
+      out.push({
+        id,
+        name: String(title || c.name || (c.contact && (c.contact.name || c.contact.pushname)) || c.id.user || ""),
+        isGroup: c.id.server === "g.us",
+        t: Number(c.t || 0),
+        unread: Number(c.unreadCount || 0),
+        last,
+      });
+    } catch { /* skip the one chat WhatsApp Web cannot describe */ }
+  }
+  return out;
+}
+
+/** Same idea for one chat (used when the library's getChat() fails). */
+export function readChatInPage(chatId) {
+  try {
+    const c = window.require("WAWebCollections").Chat.get(chatId);
+    if (!c) return null;
+    let title = "";
+    try { title = c.formattedTitle || ""; } catch { /* getter can throw */ }
+    return { name: String(title || c.name || c.id.user || ""), isGroup: c.id.server === "g.us" };
+  } catch { return null; }
+}
+
 /**
  * One WhatsApp linked device for one WhatsPlan account. Emits:
  *   "state" (state), "linked" (me), "chats" (chat[]), "message" (msg),
@@ -237,17 +286,17 @@ export class WhatsAppService extends EventEmitter {
 
   /* ── chat list sync (WhatsApp Web hydrates chats gradually after connecting) ── */
   async _syncOnce(timeoutMs = 30_000) {
-    const chats = await withTimeout(this.client.getChats(), timeoutMs, "getChats");
-    this.emit("chats", chats.map((c) => ({
-      id: c.id._serialized,
-      name: c.name || c.id.user,
-      isGroup: !!c.isGroup,
-      lastMessage: c.lastMessage?.body || "",
-      timestamp: (c.timestamp || 0) * 1000,
-      unread: c.unreadCount || 0,
+    const rows = await withTimeout(this.client.pupPage.evaluate(readChatsInPage), timeoutMs, "chat list");
+    this.emit("chats", rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      isGroup: r.isGroup,
+      lastMessage: r.last,
+      timestamp: r.t * 1000,
+      unread: r.unread,
     })));
     this._lastSyncOk = Date.now();
-    return chats.length;
+    return rows.length;
   }
 
   _startChatSyncLoop() {
@@ -279,7 +328,19 @@ export class WhatsAppService extends EventEmitter {
   }
 
   async _onMessage(m) {
-    const chat = await m.getChat();
+    const remote = m.id?.remote;
+    let chatId = typeof remote === "string" ? remote : remote?._serialized || (m.fromMe ? m.to : m.from);
+    if (!chatId || NOT_A_CHAT.test(chatId)) return; // Status updates and channels are not chats
+    let chat;
+    try {
+      const c = await m.getChat();
+      chat = { id: c.id._serialized, name: c.name || c.id.user, isGroup: !!c.isGroup };
+    } catch {
+      // The library cannot serialise some chats; read the basics directly.
+      const info = await this.client?.pupPage?.evaluate(readChatInPage, chatId).catch(() => null);
+      chat = { id: chatId, name: info?.name || "", isGroup: info ? info.isGroup : chatId.endsWith("@g.us") };
+    }
+    chatId = chat.id;
     let fromName = "";
     if (m.fromMe) fromName = this.me?.name || "You";
     else {
@@ -288,9 +349,9 @@ export class WhatsAppService extends EventEmitter {
     if (PHONE_RE.test(fromName)) fromName = ""; // never keep a phone number as a name
     this.emit("message", {
       id: m.id._serialized,
-      chatId: chat.id._serialized,
-      chatName: chat.name || chat.id.user,
-      isGroup: !!chat.isGroup,
+      chatId,
+      chatName: chat.name,
+      isGroup: chat.isGroup,
       fromName,
       body: m.body || "",
       timestamp: (m.timestamp || 0) * 1000,

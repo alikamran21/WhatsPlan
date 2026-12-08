@@ -225,3 +225,28 @@ test("NFR-10: a scheme-less CORS_ORIGIN like //whatsplan.social is flagged at st
   assert.match(w[0], /not a full origin/);
   assert.deepEqual(configWarnings(loadConfig({}, { CORS_ORIGIN: "https://whatsplan.social", PUBLIC_APP_URL: "https://whatsplan.social" })), []);
 });
+
+test("WhatsApp chat list: one unreadable chat is skipped, not fatal (live 'chat sync failed: r')", async () => {
+  const { readChatsInPage, readChatInPage } = await import("../src/whatsapp/client.js");
+  const msgs = (m) => ({ last: () => m });
+  const bad = { id: { _serialized: "bad@g.us", server: "g.us", user: "bad" }, get formattedTitle() { throw new Error("r"); }, get name() { throw new Error("r"); } };
+  const chats = [
+    { id: { _serialized: "123-456@g.us", server: "g.us", user: "123-456" }, formattedTitle: "BSCS-5A", t: 1700000000, unreadCount: 3, msgs: msgs({ type: "chat", body: "Quiz moved to Tuesday" }) },
+    bad,
+    { id: { _serialized: "status@broadcast", server: "broadcast", user: "status" }, formattedTitle: "Status" },
+    { id: { _serialized: "1203@newsletter", server: "newsletter", user: "1203" }, formattedTitle: "Some channel" },
+    { id: { _serialized: "92300@c.us", server: "c.us", user: "92300" }, formattedTitle: "Sana", t: 1700000100, msgs: msgs({ type: "image", body: "/9j/4AAQSkZJRgABAQ...", caption: "poster draft" }) },
+  ];
+  globalThis.window = { require: () => ({ Chat: { getModelsArray: () => chats, get: (id) => chats.find((c) => c.id._serialized === id) } }) };
+  try {
+    const rows = readChatsInPage();
+    assert.deepEqual(rows.map((r) => r.id), ["123-456@g.us", "92300@c.us"]);
+    assert.deepEqual(rows[0], { id: "123-456@g.us", name: "BSCS-5A", isGroup: true, t: 1700000000, unread: 3, last: "Quiz moved to Tuesday" });
+    assert.equal(rows[1].last, "poster draft"); // never the base64 thumbnail
+    assert.equal(rows[1].isGroup, false);
+    assert.deepEqual(readChatInPage("123-456@g.us"), { name: "BSCS-5A", isGroup: true });
+    assert.equal(readChatInPage("bad@g.us"), null);
+  } finally {
+    delete globalThis.window;
+  }
+});
