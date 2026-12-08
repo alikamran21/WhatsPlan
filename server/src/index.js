@@ -1,4 +1,4 @@
-import { loadConfig, productionProblems } from "./config.js";
+import { loadConfig, productionProblems, configWarnings } from "./config.js";
 import { createServer } from "./app.js";
 
 // whatsapp-web.js drives headless browsers; a transient puppeteer error in one
@@ -12,6 +12,7 @@ if (problems.length) {
   for (const p of problems) console.error(`[config] ${p}`);
   process.exit(1);
 }
+for (const w of configWarnings(config)) console.warn(`[config] ${w}`);
 if (config.isProd && !config.email.enabled) {
   console.warn("[config] BREVO_API_KEY is not set: sign-up and verification codes cannot be emailed");
 }

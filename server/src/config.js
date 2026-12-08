@@ -112,6 +112,19 @@ export function loadConfig(overrides = {}, env = process.env) {
   return merged;
 }
 
+/** Settings that look wrong but don't stop the start, e.g. CORS_ORIGIN=//x.com,
+ *  which blocks every browser request because it can never equal an Origin. */
+export function configWarnings(config) {
+  const out = [];
+  for (const o of config.corsOrigins) {
+    if (!/^https?:\/\/[^/\s]+$/.test(o)) out.push(`CORS_ORIGIN entry "${o}" is not a full origin like https://whatsplan.social; browsers from that site will be refused`);
+  }
+  if (config.publicAppUrl && !/^https?:\/\//.test(config.publicAppUrl)) {
+    out.push(`PUBLIC_APP_URL "${config.publicAppUrl}" should start with https:// (it is used in board share links)`);
+  }
+  return out;
+}
+
 /** Problems that must stop a production start (NFR-10). */
 export function productionProblems(config) {
   const out = [];

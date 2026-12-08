@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { clampRetentionHours, loadConfig } from "../src/config.js";
+import { clampRetentionHours, loadConfig, configWarnings } from "../src/config.js";
 import { createCipher, loadDataKey } from "../src/crypto.js";
 import { base32Decode, base32Encode, codeAt, verifyTotp, generateRecoveryCodes } from "../src/auth/totp.js";
 import { passwordProblem, isCommonPassword, hashPassword, verifyPassword } from "../src/auth/passwords.js";
@@ -216,4 +216,12 @@ test("NFR-10: CORS_ORIGIN tolerates a trailing slash, quotes and spaces", () => 
   const c = loadConfig({}, { CORS_ORIGIN: ' "https://whatsplan.social/" , https://WWW.whatsplan.social:443/app ,\'http://localhost:8090\'' });
   assert.deepEqual(c.corsOrigins, ["https://whatsplan.social", "https://www.whatsplan.social", "http://localhost:8090"]);
   assert.equal(loadConfig({}, { PUBLIC_APP_URL: '"https://whatsplan.social/"' }).publicAppUrl, "https://whatsplan.social");
+});
+
+test("NFR-10: a scheme-less CORS_ORIGIN like //whatsplan.social is flagged at start-up", () => {
+  const bad = loadConfig({}, { CORS_ORIGIN: "//whatsplan.social", PUBLIC_APP_URL: "//whatsplan.social" });
+  const w = configWarnings(bad);
+  assert.equal(w.length, 2);
+  assert.match(w[0], /not a full origin/);
+  assert.deepEqual(configWarnings(loadConfig({}, { CORS_ORIGIN: "https://whatsplan.social", PUBLIC_APP_URL: "https://whatsplan.social" })), []);
 });
