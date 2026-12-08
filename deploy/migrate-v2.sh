@@ -25,6 +25,19 @@ if ! docker volume inspect "$VOL" >/dev/null 2>&1; then
   exit 0
 fi
 
+# A container still running on the volume (e.g. the old prototype API) keeps
+# writing its Chromium profile while we delete it, and `rm -rf` then fails with
+# "Directory not empty". Stop anything using the volume first; the deploy's
+# `docker compose up -d` starts the new containers afterwards.
+MIGRATED="$(docker run --rm -v "$VOL:/data" alpine:3.20 sh -c '[ -f /data/.v2-migrated ] && echo yes || true')"
+if [ "$MIGRATED" != "yes" ]; then
+  USERS="$(docker ps -q --filter "volume=$VOL")"
+  if [ -n "$USERS" ]; then
+    echo "[migrate-v2] stopping containers that use $VOL before migrating"
+    docker stop $USERS >/dev/null
+  fi
+fi
+
 docker run --rm -v "$VOL:/data" alpine:3.20 sh -euc "
   if [ ! -f /data/.v2-migrated ]; then
     for p in /data/store.json /data/wwebjs_auth /data/.wwebjs_cache; do
