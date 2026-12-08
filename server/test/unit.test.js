@@ -328,3 +328,22 @@ test("WhatsApp chat history: fields exposed only via get()/serialize() are still
     delete globalThis.window;
   }
 });
+
+test("Mentions: '@<digits>' in the text that is the owner's other id (phone vs LID) still becomes '@You'", async () => {
+  const { nameMentionsInPage } = await import("../src/whatsapp/client.js");
+  globalThis.window = {
+    require: (n) => (n === "WAWebUserPrefsMeUser"
+      ? { getMaybeMePnUser: () => ({ user: "923063333944" }), getMaybeMeLidUser: () => ({ user: "19164680962281" }) }
+      : { Contact: { get: (id) => (id === "77700011122@lid" ? { pushname: "Fatima" } : null) } }),
+  };
+  try {
+    const [a, b] = nameMentionsInPage([
+      { text: "@19164680962281 Can you please let me know?", ids: ["923063333944@c.us"] }, // list and text disagree
+      { text: "@77700011122 and @88800011122 bring files", ids: [] },
+    ]);
+    assert.deepEqual(a, { text: "@You Can you please let me know?", mentionsMe: true });
+    assert.deepEqual(b, { text: "@Fatima and @member bring files", mentionsMe: false });
+  } finally {
+    delete globalThis.window;
+  }
+});

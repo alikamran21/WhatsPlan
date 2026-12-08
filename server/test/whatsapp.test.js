@@ -379,3 +379,44 @@ test("Tasks that @mention the account owner, or arrive in a 1-on-1 chat, are ass
   tasks = await items(u, "tasks");
   assert.equal(tasks.find((x) => /bring the files/.test(x.description)).assignee, "You");
 });
+
+test("Relevance: other people's tasks and meetings stay out of the planner; @You and 1-on-1 chats are yours", async () => {
+  const u = await linkedUserWithAi();
+  const now = clock.now();
+  const count = async () => (await items(u, "tasks")).length + (await items(u, "meetings")).length;
+  const before = await count();
+  // AI judges a group message as someone else's (live examples: "Meeting with CFO" from Fatima, "@Sir Zubair can you share the template")
+  aiSays({ ...MEETING, title: "Meeting with CFO", for: "others" });
+  await t.srv.deps.ingest.handleIncoming(u.user.id, msg(CHAT, "I have a meeting with the CFO at 2:45", { timestamp: now }));
+  aiSays({ category: "task", for: "others", assignee: "Sir Zubair", summary: "share the budget template", priority: "medium" });
+  await t.srv.deps.ingest.handleIncoming(u.user.id, msg(CHAT, "@Sir Zubair Ahmed can you share the template of budget drafting", { timestamp: now + 1 }));
+  assert.equal(await count(), before);
+  // …but an @You mention wins over the AI's guess, and becomes yours
+  aiSays({ category: "task", for: "others", assignee: "", summary: "other SECP category", priority: "medium" });
+  await t.srv.deps.ingest.handleIncoming(u.user.id, msg(CHAT, "@You Can you please let me know the other category of SECP registration?", { timestamp: now + 2 }));
+  const mine = (await items(u, "tasks")).filter((x) => x.assignee === "You");
+  assert.equal(mine.length, 1);
+  // keyword fallback applies the same idea
+  t.config.groq.enabled = false;
+  await t.srv.deps.ingest.handleIncoming(u.user.id, msg(CHAT, "@Ali please book the hall by Thursday", { timestamp: now + 3 }));
+  await t.srv.deps.ingest.handleIncoming(u.user.id, msg(CHAT, "I have a meeting at 5pm with the dean", { timestamp: now + 4 }));
+  assert.equal(await count(), before + 1);
+  // a group-wide notice still counts
+  await t.srv.deps.ingest.handleIncoming(u.user.id, msg(CHAT, "Everyone please submit the lab report by Monday", { timestamp: now + 5 }));
+  assert.equal(await count(), before + 2);
+});
+
+test("One message, one item: the live copy and the history copy share WhatsApp's message id", async () => {
+  const { msgKey } = await import("../src/whatsapp/client.js");
+  const chat = "120363001@g.us";
+  assert.equal(msgKey(chat, { id: "3EB0ABC", _serialized: `false_${chat}_3EB0ABC_19164680962281@lid` }), `${chat}_3EB0ABC`);
+  assert.equal(msgKey(chat, { id: "3EB0ABC", _serialized: `false_${chat}_3EB0ABC_923063333944@c.us` }), `${chat}_3EB0ABC`);
+  const u = await linkedUserWithAi();
+  t.config.groq.enabled = false;
+  const id = msgKey(CHAT, { id: "STANZA42" });
+  const m = msg(CHAT, "@You please send the SECP form by Friday", { id, timestamp: clock.now() });
+  await t.srv.deps.ingest.handleIncoming(u.user.id, m);
+  t.srv.deps.ingest.storeFetched(u.user.id, [{ ...m }]);
+  await t.srv.deps.ingest.classifyBacklog(u.user.id, CHAT);
+  assert.equal((await items(u, "tasks")).filter((x) => /SECP/.test(x.description)).length, 1);
+});

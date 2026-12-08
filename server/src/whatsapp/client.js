@@ -126,6 +126,7 @@ export async function readMessagesInPage(chatId, limit, sinceSec = 0) {
       if (!id || id === "[object Object]" || !t) { skipped++; continue; }
       out.push({
         id,
+        stanza: String((pick(m, "id") || {}).id || ""),
         fromMe: Boolean((pick(m, "id") || {}).fromMe),
         body,
         t,
@@ -171,8 +172,21 @@ export function nameMentionsInPage(batch, myPhoneUser) {
       if (isMe) mentionsMe = true;
       out = out.split("@" + user).join("@" + (isMe ? "You" : nameOf(id) || "member"));
     }
+    // Digits left in the text: the mention list can carry the other form of an
+    // id (phone vs LID) than the text does (seen live), so check them directly.
+    out = out.replace(/@(\d{6,})/g, (all, digits) => {
+      if (me.has(digits)) { mentionsMe = true; return "@You"; }
+      return "@" + (nameOf(digits + "@lid") || nameOf(digits + "@c.us") || "member");
+    });
     return { text: out, mentionsMe };
   });
+}
+
+/** One id per message whatever form WhatsApp used for it (live vs history,
+ *  phone vs LID participant): the chat plus WhatsApp's own message id. */
+export function msgKey(chatId, rawId) {
+  const stanza = rawId && typeof rawId === "object" ? rawId.id : "";
+  return stanza ? `${chatId}_${stanza}` : String((rawId && rawId._serialized) || rawId || "");
 }
 
 /** Same idea for one chat (used when the library's getChat() fails). */
@@ -397,7 +411,7 @@ export class WhatsAppService extends EventEmitter {
   async _syncOnce(timeoutMs = 30_000) {
     const rows = await withTimeout(this.client.pupPage.evaluate(readChatsInPage), timeoutMs, "chat list");
     // Previews read like WhatsApp: "@You" / "@Name", never "@<digits>".
-    const tagged = rows.filter((r) => r.lastMentions?.length);
+    const tagged = rows.filter((r) => r.lastMentions?.length || /@\d{6,}/.test(r.last));
     if (tagged.length) {
       const named = await this.client.pupPage.evaluate(nameMentionsInPage, tagged.map((r) => ({ text: r.last, ids: r.lastMentions })), this.me?.number || null).catch(() => null);
       if (named) tagged.forEach((r, i) => { r.last = named[i].text; });
@@ -465,12 +479,12 @@ export class WhatsAppService extends EventEmitter {
     let body = m.body || "";
     let mentionsMe = false;
     const ids = (m.mentionedIds || []).map((x) => (typeof x === "string" ? x : x?._serialized)).filter(Boolean);
-    if (body && ids.length) {
+    if (body && (ids.length || /@\d{6,}/.test(body))) {
       const named = await this.client?.pupPage?.evaluate(nameMentionsInPage, [{ text: body, ids }], this.me?.number || null).catch(() => null);
       if (named?.[0]) ({ text: body, mentionsMe } = named[0]);
     }
     this.emit("message", {
-      id: m.id._serialized,
+      id: msgKey(chatId, m.id),
       chatId,
       chatName: chat.name,
       isGroup: chat.isGroup,
@@ -492,7 +506,7 @@ export class WhatsAppService extends EventEmitter {
       const msgs = res.messages;
       // Diagnostics only: counts, never ids or text.
       console.log(`${tag} chat history: ${res.inMemory} already loaded, ${msgs.length} with text from the last ${this.config.retentionHours ?? 24} h${res.skipped ? `, ${res.skipped} without id/time skipped` : ""}${res.loadError ? `, load-earlier failed: ${res.loadError}` : ""}`);
-      const withMentions = msgs.filter((m) => m.mentions?.length);
+      const withMentions = msgs.filter((m) => m.mentions?.length || /@\d{6,}/.test(m.body));
       if (withMentions.length) {
         const named = await page.evaluate(nameMentionsInPage, withMentions.map((m) => ({ text: m.body, ids: m.mentions })), this.me?.number || null);
         withMentions.forEach((m, i) => { m.body = named[i].text; m.mentionsMe = named[i].mentionsMe; });
@@ -500,7 +514,7 @@ export class WhatsAppService extends EventEmitter {
       const chatName = info?.name || "";
       const isGroup = info ? info.isGroup : chatId.endsWith("@g.us");
       return msgs.map((m) => ({
-        id: m.id, chatId, chatName, isGroup,
+        id: m.stanza ? `${chatId}_${m.stanza}` : m.id, chatId, chatName, isGroup,
         fromName: m.fromMe ? this.me?.name || "You" : PHONE_RE.test(m.notifyName) ? "" : m.notifyName,
         body: m.body, timestamp: m.t * 1000, fromMe: m.fromMe, mentionsMe: !!m.mentionsMe,
       }));

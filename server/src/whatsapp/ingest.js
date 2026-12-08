@@ -43,6 +43,24 @@ export function createIngest({ db, cipher, clock, classifier, planner, emitter, 
     return true;
   }
 
+  /**
+   * "you" | "everyone" | "others". Deterministic rules first: a 1-on-1 chat or
+   * an @mention of the owner is theirs. In a group the AI judges; the keyword
+   * fallback treats a task that @mentions only other people, or a first-person
+   * plan ("I have a meeting…"), as someone else's.
+   */
+  function audienceOf(userId, m, cls) {
+    if (m.fromMe) return "you";
+    const body = String(m.body || "");
+    if (m.mentionsMe || /(^|[^\w@])@You\b/.test(body)) return "you";
+    const isGroup = typeof m.isGroup === "boolean" ? m.isGroup : !!api.getChat(userId, String(m.chatId))?.isGroup;
+    if (!isGroup) return "you";
+    if (cls.source === "ai") return cls.for || "everyone";
+    if (cls.category === "task" && /(^|\s)@(?!You\b)[\p{L}\w]/u.test(body)) return "others";
+    if ((cls.category === "meeting" || cls.category === "task") && /^\s*(i|i'm|im|i have|i've|my)\b/i.test(body)) return "others";
+    return "everyone";
+  }
+
   const backlogRunning = new Set(); // "<user>:<chat>" being classified right now
   const api = {
     chatView,
@@ -102,14 +120,13 @@ export function createIngest({ db, cipher, clock, classifier, planner, emitter, 
       if (!allowed()) return null; // FR-09: nothing leaves the server for this chat
       const cls = await classifier.classify(m, { isAllowed: allowed });
       if (!cls || !allowed()) return null; // FR-11: switched off while the call was in flight
-      if (cls.category === "task" && !m.fromMe) {
-        // A task that @mentions the account owner, or comes to them in a 1-on-1
-        // chat, is theirs, whatever the classifier guessed.
-        const isGroup = typeof m.isGroup === "boolean" ? m.isGroup : !!api.getChat(userId, String(m.chatId))?.isGroup;
-        if (m.mentionsMe || /(^|[^\w@])@You\b/.test(m.body || "")) cls.assignee = "You";
-        else if (!cls.assignee && !isGroup) cls.assignee = "You";
-      }
-      db.prepare("UPDATE messages SET classified = 1, category = ? WHERE user_id = ? AND id = ?").run(cls.category, userId, String(m.id));
+      // Who is it for? The planner is personal: other people's plans stay out.
+      const audience = audienceOf(userId, m, cls);
+      const others = audience === "others" && cls.category !== "chatter";
+      db.prepare("UPDATE messages SET classified = 1, category = ? WHERE user_id = ? AND id = ?")
+        .run(others ? "others" : cls.category, userId, String(m.id));
+      if (others) return { ...cls, for: "others" };
+      if (cls.category === "task" && audience === "you") cls.assignee = "You";
       const item = planner.apply(userId, m, cls);
       if (item) emitter.toUser(userId, "item", { type: item.type, item });
       return cls;
