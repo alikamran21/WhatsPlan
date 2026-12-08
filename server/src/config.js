@@ -8,6 +8,14 @@ dotenv.config();
 const SERVER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 const list = (v) => String(v || "").split(",").map((s) => s.trim()).filter(Boolean);
+const unquote = (s) => s.replace(/^["']+|["']+$/g, "").trim();
+/** Browsers send Origin as scheme://host[:port], so "https://x.com/", quotes or
+ *  stray spaces in CORS_ORIGIN must not silently block the real site. */
+export const origins = (v) =>
+  list(v).map((s) => {
+    const t = unquote(s);
+    try { return new URL(t).origin; } catch { return t.replace(/\/+$/, ""); }
+  }).filter(Boolean);
 const bool = (v, dflt = false) => (v === undefined || v === "" ? dflt : String(v).toLowerCase() === "true");
 const num = (v, dflt) => (v === undefined || v === "" || !Number.isFinite(Number(v)) ? dflt : Number(v));
 
@@ -39,7 +47,7 @@ export const DEV_ORIGINS = ["http://localhost:8080", "http://localhost:5173", "h
 export function loadConfig(overrides = {}, env = process.env) {
   const isProd = env.NODE_ENV === "production";
   const dataDir = path.resolve(env.DATA_DIR || path.join(SERVER_ROOT, "data"));
-  const cors = list(env.CORS_ORIGIN);
+  const cors = origins(env.CORS_ORIGIN);
 
   const base = {
     isProd,
@@ -49,7 +57,7 @@ export function loadConfig(overrides = {}, env = process.env) {
 
     // NFR-10: required list of allowed origins in production.
     corsOrigins: cors.length ? cors : isProd ? [] : DEV_ORIGINS,
-    publicAppUrl: (env.PUBLIC_APP_URL || "").replace(/\/+$/, ""),
+    publicAppUrl: unquote(env.PUBLIC_APP_URL || "").replace(/\/+$/, ""),
     privacyVersion: env.PRIVACY_VERSION || "2026-12",
 
     dataDir,

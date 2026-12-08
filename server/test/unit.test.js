@@ -211,3 +211,9 @@ test("cookie parser", () => {
   assert.deepEqual(parseCookies("a=1; wp_session=abc%3D; bad"), { a: "1", wp_session: "abc=" });
   assert.deepEqual(parseCookies(undefined), {});
 });
+
+test("NFR-10: CORS_ORIGIN tolerates a trailing slash, quotes and spaces", () => {
+  const c = loadConfig({}, { CORS_ORIGIN: ' "https://whatsplan.social/" , https://WWW.whatsplan.social:443/app ,\'http://localhost:8090\'' });
+  assert.deepEqual(c.corsOrigins, ["https://whatsplan.social", "https://www.whatsplan.social", "http://localhost:8090"]);
+  assert.equal(loadConfig({}, { PUBLIC_APP_URL: '"https://whatsplan.social/"' }).publicAppUrl, "https://whatsplan.social");
+});
