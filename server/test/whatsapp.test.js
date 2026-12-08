@@ -347,3 +347,17 @@ test("FR-12 tester route: classifies typed text without storing anything", async
   assert.equal(r.body.classification.source, "ai");
   assert.equal((await items(u, "meetings")).length, 0);
 });
+
+test("UC-04 / FR-21: history loaded for an AI-reading chat is classified; history older than 24 h is not kept", async () => {
+  const u = await linkedUserWithAi();
+  const fake = FakeWhatsApp.forUser(u.user.id);
+  const now = clock.now();
+  fake.refreshMessages = async () => [
+    msg(CHAT, "Planning call tomorrow 5pm https://zoom.us/j/42", { timestamp: now - 60_000 }),
+    msg(CHAT, "old news from two days ago", { timestamp: now - 30 * HOUR }),
+  ];
+  aiSays(MEETING);
+  const thread = (await u.a.get(`/api/chats/${enc}/messages`)).body;
+  assert.deepEqual(thread.map((m) => m.body), ["Planning call tomorrow 5pm https://zoom.us/j/42"]);
+  await waitFor(async () => (await items(u, "meetings")).length === 1);
+});

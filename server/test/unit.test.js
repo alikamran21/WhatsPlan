@@ -250,3 +250,26 @@ test("WhatsApp chat list: one unreadable chat is skipped, not fatal (live 'chat 
     delete globalThis.window;
   }
 });
+
+test("WhatsApp chat history: one unreadable message is skipped, media without text left out", async () => {
+  const { readMessagesInPage } = await import("../src/whatsapp/client.js");
+  const id = (s, fromMe = false) => ({ _serialized: s, fromMe });
+  const msgs = [
+    { id: id("m3"), type: "chat", body: "third", t: 30, notifyName: "Sana" },
+    { id: id("m1", true), type: "chat", body: "first", t: 10 },
+    { id: id("n1"), isNotification: true, type: "gp2", body: "", t: 15 },
+    { get id() { throw new Error("r"); }, type: "chat", body: "broken", t: 20 },
+    { id: id("m2"), type: "image", body: "/9j/4AAQ...", caption: "", t: 25 },
+    { id: id("m4"), type: "image", body: "/9j/4AAQ...", caption: "poster", t: 40, senderObj: { pushname: "Ali" } },
+  ];
+  const chat = { msgs: { getModelsArray: () => msgs } };
+  globalThis.window = { require: (name) => (name === "WAWebCollections" ? { Chat: { get: (cid) => (cid === "c@g.us" ? chat : null) } } : { loadEarlierMsgs: async () => [] }) };
+  try {
+    const out = await readMessagesInPage("c@g.us", 40);
+    assert.deepEqual(out.map((m) => [m.id, m.body, m.fromMe]), [["m1", "first", true], ["m3", "third", false], ["m4", "poster", false]]);
+    assert.equal(out[2].notifyName, "Ali");
+    assert.deepEqual(await readMessagesInPage("missing@g.us", 40), []);
+  } finally {
+    delete globalThis.window;
+  }
+});

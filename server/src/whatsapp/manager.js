@@ -157,8 +157,10 @@ export function createWhatsAppManager({ db, config, clock, audit, emitter, inges
 
     async refreshMessages(userId, chatId) {
       const svc = services.get(userId);
-      if (!svc || svc.status !== "linked") return;
-      ingest.storeFetched(userId, await svc.refreshMessages(chatId, 40));
+      if (svc && svc.status === "linked") ingest.storeFetched(userId, await svc.refreshMessages(chatId, 40));
+      // Stored messages of an AI-reading chat that were never classified (history
+      // loaded after the switch was turned on) go to the planner too (UC-04).
+      if (ingest.aiEnabled(userId, chatId)) ingest.classifyBacklog(userId, chatId).catch(() => {});
     },
 
     ensureChatsSynced(userId) { services.get(userId)?.ensureChatsSynced?.(); },

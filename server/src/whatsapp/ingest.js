@@ -41,6 +41,7 @@ export function createIngest({ db, cipher, clock, classifier, planner, emitter, 
     return true;
   }
 
+  const backlogRunning = new Set(); // "<user>:<chat>" being classified right now
   const api = {
     chatView,
     listChats(userId) {
@@ -74,7 +75,14 @@ export function createIngest({ db, cipher, clock, classifier, planner, emitter, 
 
     /** History fetched when a chat is opened: stored, not auto-classified. */
     storeFetched(userId, msgs) {
-      for (const m of msgs || []) if (storeMessage(userId, m)) emitter.toUser(userId, "message", msgView(db.prepare("SELECT * FROM messages WHERE user_id = ? AND id = ?").get(userId, String(m.id))));
+      // Only history inside the retention window is kept (FR-21, data
+      // minimisation): opening a chat must not copy days-old messages from
+      // people who never chose WhatsPlan onto the server.
+      const cutoff = clock.now() - config.retentionHours * 3_600_000;
+      for (const m of msgs || []) {
+        if (Number(m.timestamp) < cutoff) continue;
+        if (storeMessage(userId, m)) emitter.toUser(userId, "message", msgView(db.prepare("SELECT * FROM messages WHERE user_id = ? AND id = ?").get(userId, String(m.id))));
+      }
     },
 
     async handleIncoming(userId, m) {
@@ -98,17 +106,25 @@ export function createIngest({ db, cipher, clock, classifier, planner, emitter, 
 
     /** UC-04 step 5: classify stored messages still inside the retention window. */
     async classifyBacklog(userId, chatId, limit = 20) {
-      const rows = db.prepare(`SELECT * FROM messages WHERE user_id = ? AND chat_id = ? AND classified = 0 AND body_enc IS NOT NULL
-                               ORDER BY timestamp DESC LIMIT ?`).all(userId, chatId, limit).reverse();
-      for (const r of rows) {
-        await new Promise((res) => setImmediate(res));
-        if (!api.aiEnabled(userId, chatId)) return;
-        await api.maybeClassify(userId, {
-          id: r.id, chatId: r.chat_id, chatName: r.chat_name, fromName: r.from_name, body: cipher.decrypt(r.body_enc),
-          timestamp: r.timestamp, fromMe: !!r.from_me,
-        }).catch((e) => console.warn("[ingest] backlog classify failed:", e.message));
-      }
+      const key = `${userId}:${chatId}`;
+      if (backlogRunning.has(key)) return; // already classifying this chat
+      backlogRunning.add(key);
+      try { await runBacklog(userId, chatId, limit); } finally { backlogRunning.delete(key); }
     },
   };
+
+  async function runBacklog(userId, chatId, limit) {
+    const rows = db.prepare(`SELECT * FROM messages WHERE user_id = ? AND chat_id = ? AND classified = 0 AND body_enc IS NOT NULL
+                             ORDER BY timestamp DESC LIMIT ?`).all(userId, chatId, limit).reverse();
+    for (const r of rows) {
+      await new Promise((res) => setImmediate(res));
+      if (!api.aiEnabled(userId, chatId)) return;
+      await api.maybeClassify(userId, {
+        id: r.id, chatId: r.chat_id, chatName: r.chat_name, fromName: r.from_name, body: cipher.decrypt(r.body_enc),
+        timestamp: r.timestamp, fromMe: !!r.from_me,
+      }).catch((e) => console.warn("[ingest] backlog classify failed:", e.message));
+    }
+  }
+
   return api;
 }

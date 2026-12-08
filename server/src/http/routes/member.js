@@ -52,7 +52,9 @@ export function memberRoutes({ kit, accounts, manager, ingest, planner, domains,
     if (on && !kit.isStepUp(req)) return next(E.stepUp()); // FR-10
     const updated = ingest.setAi(req.user.id, chat.id, on);
     if (on !== chat.aiEnabled) audit.log(req.user.id, on ? "ai_reading_on" : "ai_reading_off", ctxOf(req), chat.name);
-    if (on) ingest.classifyBacklog(req.user.id, chat.id).catch(() => {});
+    // UC-04 step 5: load the chat's recent history (it may never have been
+    // opened); refreshMessages then classifies what is inside the retention window.
+    if (on) manager.refreshMessages(req.user.id, chat.id).catch(() => {});
     res.json(updated);
   });
 

@@ -66,6 +66,43 @@ export function readChatsInPage() {
   return out;
 }
 
+/**
+ * Runs INSIDE WhatsApp Web. Recent text messages of one chat, read per
+ * message: the library's fetchMessages() goes through getChatById() and
+ * getMessageModel(), and one chat or message it cannot serialise emptied the
+ * whole thread. Media without a caption has no text and is left out.
+ */
+export async function readMessagesInPage(chatId, limit) {
+  const chat = window.require("WAWebCollections").Chat.get(chatId);
+  if (!chat) return [];
+  const keep = (m) => { try { return Boolean(m) && !m.isNotification; } catch { return false; } };
+  let msgs = chat.msgs.getModelsArray().filter(keep);
+  try {
+    const loader = window.require("WAWebChatLoadMessages");
+    for (let i = 0; i < 3 && msgs.length < limit; i++) {
+      const more = await loader.loadEarlierMsgs({ chat });
+      if (!more || !more.length) break;
+      msgs = [...more.filter(keep), ...msgs];
+    }
+  } catch { /* use what is already loaded */ }
+  msgs.sort((a, b) => (a.t || 0) - (b.t || 0));
+  const out = [];
+  for (const m of msgs.slice(-limit)) {
+    try {
+      const body = m.type === "chat" ? String(m.body || "") : typeof m.caption === "string" ? m.caption : "";
+      if (!body) continue;
+      out.push({
+        id: m.id._serialized,
+        fromMe: Boolean(m.id.fromMe),
+        body,
+        t: Number(m.t || 0),
+        notifyName: String(m.notifyName || (m.senderObj && (m.senderObj.pushname || m.senderObj.name)) || ""),
+      });
+    } catch { /* skip a message WhatsApp Web cannot describe */ }
+  }
+  return out;
+}
+
 /** Same idea for one chat (used when the library's getChat() fails). */
 export function readChatInPage(chatId) {
   try {
@@ -362,19 +399,21 @@ export class WhatsAppService extends EventEmitter {
   /** Recent history for one chat (8 s cap so an open thread never hangs). */
   async refreshMessages(chatId, limit = 40) {
     if (this.status !== "linked" || !this.client) return [];
+    const page = this.client.pupPage;
     const work = (async () => {
-      const chat = await this.client.getChatById(chatId);
-      const msgs = await chat.fetchMessages({ limit });
-      return msgs.map((m) => {
-        const n = m._data?.notifyName || "";
-        return {
-          id: m.id._serialized, chatId, chatName: chat.name || chat.id.user, isGroup: !!chat.isGroup,
-          fromName: m.fromMe ? this.me?.name || "You" : PHONE_RE.test(n) ? "" : n,
-          body: m.body || "", timestamp: (m.timestamp || 0) * 1000, fromMe: !!m.fromMe,
-        };
-      });
+      const [info, msgs] = await Promise.all([page.evaluate(readChatInPage, chatId), page.evaluate(readMessagesInPage, chatId, limit)]);
+      const chatName = info?.name || "";
+      const isGroup = info ? info.isGroup : chatId.endsWith("@g.us");
+      return msgs.map((m) => ({
+        id: m.id, chatId, chatName, isGroup,
+        fromName: m.fromMe ? this.me?.name || "You" : PHONE_RE.test(m.notifyName) ? "" : m.notifyName,
+        body: m.body, timestamp: m.t * 1000, fromMe: m.fromMe,
+      }));
     })();
-    return withTimeout(work, 8000, "fetchMessages").catch(() => []);
+    return withTimeout(work, 8000, "fetchMessages").catch((e) => {
+      console.warn(`[wa] ${String(this.userId).slice(0, 8)} could not load chat history:`, e.message);
+      return [];
+    });
   }
 
   async sendMessage(chatId, text) {
